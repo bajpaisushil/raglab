@@ -177,8 +177,33 @@ function buildConfigSummary(
 /** Notes about what this case set can and cannot measure, raised once per run. */
 function caseSetDiagnostics(cases: EvaluationCase[]): Diagnostic[] {
   const out: Diagnostic[] = [];
-  const withoutAnswer = cases.filter((c) => !c.expectedAnswer || c.expectedAnswer.trim().length === 0).length;
-  const withoutSources = cases.filter((c) => (c.expectedSources ?? []).filter((s) => s.trim()).length === 0).length;
+  const withoutAnswer = cases.filter(
+    (c) => typeof c.expectedAnswer !== 'string' || c.expectedAnswer.trim().length === 0,
+  ).length;
+  const withoutSources = cases.filter(
+    (c) => (c.expectedSources ?? []).filter((s) => typeof s === 'string' && s.trim().length > 0).length === 0,
+  ).length;
+
+  // Evaluation cases are typed into a form. Two cases sharing an id make the
+  // per-case results ambiguous to read and to key on, and nothing downstream
+  // can tell them apart, so it is said here rather than discovered later.
+  const seenIds = new Set<string>();
+  const duplicateIds = new Set<string>();
+  for (const c of cases) {
+    if (seenIds.has(c.id)) duplicateIds.add(c.id);
+    seenIds.add(c.id);
+  }
+  if (duplicateIds.size > 0) {
+    out.push(
+      diagnostic(
+        'evaluation.duplicate_case_ids',
+        'warn',
+        `${duplicateIds.size} case id${duplicateIds.size === 1 ? ' is' : 's are'} used by more than one case (${[...duplicateIds].map((id) => excerpt(id, 30)).join(', ')}). Every one of them still runs and still counts towards the averages, but the per-case results cannot be told apart by id.`,
+        'evaluate',
+        { duplicateIds: [...duplicateIds].slice(0, 10) },
+      ),
+    );
+  }
 
   if (withoutAnswer > 0) {
     out.push(
@@ -222,8 +247,12 @@ export async function runEvaluation(args: EvaluationArgs): Promise<EvaluationRun
   const startedAt = new Date().toISOString();
   const diagnostics: Diagnostic[] = [];
 
-  const cases = args.cases.filter((c) => c.question.trim().length > 0);
-  const skipped = args.cases.length - cases.length;
+  // Both guards matter: `cases` is user-entered, and a case whose question is
+  // missing entirely must be skipped with a diagnostic rather than throwing and
+  // taking the whole run — including every case that would have succeeded — with it.
+  const requested = Array.isArray(args.cases) ? args.cases : [];
+  const cases = requested.filter((c) => typeof c?.question === 'string' && c.question.trim().length > 0);
+  const skipped = requested.length - cases.length;
   if (skipped > 0) {
     diagnostics.push(
       diagnostic(

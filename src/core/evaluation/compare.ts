@@ -177,8 +177,13 @@ function buildNotes(runs: EvaluationRun[], rows: ComparisonRow[], differingConfi
   const documentSets = uniqueValues(runs, 'documentNames');
   const documentCounts = uniqueValues(runs, 'documents');
   if (documentSets.length > 1 || documentCounts.length > 1) {
+    // `documentNames` is a truncated excerpt, so two different corpora can
+    // share one: fall back to naming the counts rather than printing the same
+    // string twice as though it were a difference.
+    const corpusDetail =
+      documentSets.length > 1 ? documentSets.join(' vs ') : `${documentCounts.join(' vs ')} documents`;
     push(
-      `These runs did not use the same documents (${documentSets.join(' vs ')}). Every metric below then reflects a different corpus as much as a different configuration, so the comparison is not valid — re-run both configurations over the same documents before reading anything into the numbers.`,
+      `These runs did not use the same documents (${corpusDetail}). Every metric below then reflects a different corpus as much as a different configuration, so the comparison is not valid — re-run both configurations over the same documents before reading anything into the numbers.`,
     );
   }
 

@@ -101,7 +101,7 @@ export const METRIC_INFO: Record<string, MetricInfo> = {
     kind: 'heuristic',
     lowerIsBetter: false,
     explanation:
-      'Of the chunks retrieval returned, the share that match at least one of the case’s expected-source hints. A hint matches on document name, page number, section heading, or a strong word overlap with the chunk text.',
+      'Of the chunks retrieval returned — the top-K candidates, including any later dropped by the similarity threshold, deduplication or the context budget — the share that match at least one of the case’s expected-source hints. A hint matches on document name, page number, section heading, or a strong word overlap with the chunk text.',
     limitation:
       'Whether a retrieved chunk actually answers the question. It only checks that the chunk came from a place you named, and hints are matched by string and word overlap, so a chunk from the right document but the wrong paragraph still counts as a hit.',
   },
@@ -155,9 +155,9 @@ export const METRIC_INFO: Record<string, MetricInfo> = {
     kind: 'heuristic',
     lowerIsBetter: false,
     explanation:
-      'Of the [S#] labels the answer cites, the share that point at a block actually present in the context and whose block’s words cover the sentence that cites it.',
+      'Of the [S#] labels the answer cites, the share that point at a block actually present in the context and whose block’s words cover the sentence that cites it. A label attached to text with no content words is excluded from the score rather than counted as correct.',
     limitation:
-      'Whether the cited passage is the *best* source, or whether an uncited sentence needed a citation. It scores the citations that were made, not the ones that were omitted.',
+      'Whether the cited passage is the *best* source, or whether an uncited sentence needed a citation. It scores the citations that were made, not the ones that were omitted, and a label used by several sentences counts as correct if the block covers any one of them.',
   },
   latency_ms: {
     label: 'Latency',
@@ -247,6 +247,9 @@ const SINGLE_LABEL_RE = /S\d{1,3}/gi;
 function stripCitationLabels(text: string): string {
   return text.replace(CITATION_LABEL_RE, ' ');
 }
+
+/** The generated answer as a string. A provider can return anything; every metric reads it through here. */
+const answerText = (run: AnswerRun): string => (typeof run.answer === 'string' ? run.answer : '');
 
 /**
  * Auth material that has no vendor prefix for `redactSecretsInText` to
@@ -522,10 +525,24 @@ const NO_SOURCES_REASON =
 const NO_EXPECTED_ANSWER_REASON =
   'This case has no expected answer, so there is no reference text to compare against. Scoring it 0 would be indistinguishable from a genuinely wrong answer.';
 
+/**
+ * A case's fields as strings.
+ *
+ * `EvaluationCase` is typed, but its instances are typed into a form and may be
+ * round-tripped through imported JSON, so a `null` or a number reaches these
+ * functions in practice. One malformed field must cost that case its metric, not
+ * throw and cost the whole evaluation run every other case's results.
+ */
+const expectedAnswerText = (c: EvaluationCase): string =>
+  typeof c.expectedAnswer === 'string' ? c.expectedAnswer.trim() : '';
+
+const questionText = (c: EvaluationCase): string => (typeof c.question === 'string' ? c.question : '');
+
 function distinctHints(c: EvaluationCase): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const hint of c.expectedSources ?? []) {
+  for (const hint of Array.isArray(c.expectedSources) ? c.expectedSources : []) {
+    if (typeof hint !== 'string') continue;
     const trimmed = hint.trim();
     if (trimmed.length === 0) continue;
     const key = trimmed.toLowerCase();
@@ -648,9 +665,9 @@ export function contextPrecision(
   // The expected answer is the better reference, but an expected answer made
   // only of stopwords or of one-character tokens ("it is", "a") leaves nothing
   // to overlap against, so the question is used instead of reporting nothing.
-  const expectedTerms = referenceTerms(c.expectedAnswer ?? '');
+  const expectedTerms = referenceTerms(expectedAnswerText(c));
   const usingExpected = expectedTerms.size > 0;
-  const refTerms = usingExpected ? expectedTerms : referenceTerms(c.question);
+  const refTerms = usingExpected ? expectedTerms : referenceTerms(questionText(c));
   if (refTerms.size === 0) {
     return notApplicable(
       'context_precision',
@@ -688,7 +705,7 @@ export function contextRecall(
   run: AnswerRun,
   _retrieved: RetrievedChunk[],
 ): MetricScore {
-  const expected = c.expectedAnswer?.trim() ?? '';
+  const expected = expectedAnswerText(c);
   if (expected.length === 0) return notApplicable('context_recall', NO_EXPECTED_ANSWER_REASON);
 
   const refTerms = referenceTerms(expected);
@@ -731,9 +748,9 @@ export function answerRelevance(
   run: AnswerRun,
   _retrieved: RetrievedChunk[],
 ): MetricScore {
-  const answer = stripCitationLabels(run.answer ?? '');
+  const answer = stripCitationLabels(answerText(run));
   const answerTerms = referenceTerms(answer);
-  const expected = c.expectedAnswer?.trim() ?? '';
+  const expected = expectedAnswerText(c);
   const expectedTerms = referenceTerms(expected);
 
   // An expected answer of "a" or "it is" survives the non-empty check but has
@@ -742,7 +759,7 @@ export function answerRelevance(
   // the same low-confidence question fallback as a case with no expected answer.
   if (expectedTerms.size === 0) {
     const emptyReference = expected.length > 0;
-    const questionTerms = referenceTerms(c.question);
+    const questionTerms = referenceTerms(questionText(c));
     const overlap = coverage(questionTerms, answerTerms);
     if (overlap === null) {
       return notApplicable(
@@ -834,7 +851,7 @@ export function groundedness(
   }
 
   const contextTerms = referenceTerms(contextText(blocks));
-  const sentences = splitSentences(stripCitationLabels(run.answer ?? ''));
+  const sentences = splitSentences(stripCitationLabels(answerText(run)));
   const considered: { excerpt: string; coverage: number; grounded: boolean }[] = [];
   for (const s of sentences) {
     const terms = referenceTerms(s.text);
@@ -880,8 +897,10 @@ export function citationCorrectness(
   _retrieved: RetrievedChunk[],
 ): MetricScore {
   const blocks = run.retrieval.context?.blocks ?? [];
-  const byLabel = new Map(blocks.map((b) => [b.citationLabel.toUpperCase(), b]));
-  const answer = run.answer ?? '';
+  const byLabel = new Map(
+    blocks.filter((b) => typeof b?.citationLabel === 'string').map((b) => [b.citationLabel.toUpperCase(), b]),
+  );
+  const answer = answerText(run);
 
   // A label is judged against the claim it carries; a citation the provider
   // reported without writing it into the text is judged against the whole
@@ -923,7 +942,7 @@ export function citationCorrectness(
   }
   const wholeAnswer = stripCitationLabels(answer).trim();
   for (const citation of run.citations ?? []) {
-    if (!citation?.citationLabel) continue;
+    if (typeof citation?.citationLabel !== 'string' || citation.citationLabel.length === 0) continue;
     // Only for labels the answer never wrote down: when the label *is* inline,
     // the sentence carrying it is a far narrower claim than the whole answer,
     // and adding the whole answer as a second candidate claim would let a
@@ -1075,17 +1094,17 @@ function buildJudgePrompt(c: EvaluationCase, run: AnswerRun): string {
   const blocks = run.retrieval.context?.blocks ?? [];
   let context = blocks.map((b) => `[${b.citationLabel}] ${b.text}`).join('\n\n');
   if (context.length > JUDGE_MAX_CONTEXT_CHARS) context = `${context.slice(0, JUDGE_MAX_CONTEXT_CHARS)}\n[context truncated for the judge]`;
-  const expected = c.expectedAnswer?.trim();
+  const expected = expectedAnswerText(c);
   return [
     'QUESTION:',
-    c.question,
+    questionText(c),
     '',
     'CONTEXT THE ANSWER WAS ALLOWED TO USE:',
     context.length > 0 ? context : '(empty)',
     '',
     ...(expected ? ['REFERENCE ANSWER:', expected, ''] : []),
     'ANSWER TO GRADE:',
-    run.answer,
+    typeof run.answer === 'string' ? run.answer : '(the provider returned no answer text)',
     '',
     'RELEVANCE is how well the answer addresses the question' + (expected ? ' and agrees with the reference answer.' : '.'),
     'GROUNDEDNESS is how completely the answer is supported by the context above. An answer that correctly declines to answer because the context lacks the information is fully grounded.',
@@ -1154,7 +1173,7 @@ export async function llmJudgeMetrics(
       // The judge grades text embedded in its own prompt; it is not answering
       // from context blocks, so none are passed and no citations are expected.
       context: [],
-      question: c.question,
+      question: questionText(c),
       maxTokens: 64,
       temperature: 0,
     });
