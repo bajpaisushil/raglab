@@ -1,0 +1,110 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Light: paper-white lab bench. Cool neutrals, one signal hue. */
+    --background: 210 20% 98%;
+    --foreground: 215 28% 17%;
+    --surface: 0 0% 100%;
+    --surface-2: 210 20% 96%;
+    --card: 0 0% 100%;
+    --card-foreground: 215 28% 17%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 215 28% 17%;
+    --primary: 221 83% 53%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 20% 94%;
+    --secondary-foreground: 215 25% 27%;
+    --muted: 210 20% 94%;
+    --muted-foreground: 215 16% 47%;
+    --accent: 262 83% 58%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --warn: 32 95% 44%;
+    --warn-foreground: 0 0% 100%;
+    --ok: 160 84% 33%;
+    --ok-foreground: 0 0% 100%;
+    --border: 214 20% 88%;
+    --input: 214 20% 88%;
+    --ring: 221 83% 53%;
+    --radius: 0.5rem;
+
+    /* System stacks only: no build-time font fetch, so `npm run dev` works offline. */
+    --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  }
+
+  .dark,
+  [data-theme='dark'] {
+    /* Dark: instrument panel. Slightly blue-black, high-contrast text. */
+    --background: 222 30% 7%;
+    --foreground: 210 20% 94%;
+    --surface: 222 26% 10%;
+    --surface-2: 222 24% 13%;
+    --card: 222 26% 10%;
+    --card-foreground: 210 20% 94%;
+    --popover: 222 26% 11%;
+    --popover-foreground: 210 20% 94%;
+    --primary: 217 91% 62%;
+    --primary-foreground: 222 47% 9%;
+    --secondary: 222 22% 17%;
+    --secondary-foreground: 210 20% 92%;
+    --muted: 222 22% 16%;
+    --muted-foreground: 215 16% 62%;
+    --accent: 258 90% 68%;
+    --accent-foreground: 222 47% 9%;
+    --destructive: 0 72% 58%;
+    --destructive-foreground: 0 0% 100%;
+    --warn: 38 92% 55%;
+    --warn-foreground: 222 47% 9%;
+    --ok: 158 64% 46%;
+    --ok-foreground: 222 47% 9%;
+    --border: 220 18% 21%;
+    --input: 220 18% 21%;
+    --ring: 217 91% 62%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Tabular figures everywhere numbers are compared — scores, counts, timings. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--border));
+    border-radius: 999px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  /* Subtle grid backdrop — reads as a lab bench without competing with content. */
+  .lab-grid {
+    background-image:
+      linear-gradient(to right, hsl(var(--border) / 0.35) 1px, transparent 1px),
+      linear-gradient(to bottom, hsl(var(--border) / 0.35) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+}
