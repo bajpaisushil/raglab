@@ -21,7 +21,9 @@ import {
   GOOGLE_LLM_ID,
   LOCAL_LLM_ID,
   chooseAuto,
+  autoChain,
   autoTierNote,
+  type AutoChoice,
 } from './llms';
 import type { GenerateInput, GenerateOutput } from '@/core/types';
 import { getReranker, listRerankers, DEMO_RERANKER_ID } from './rerankers';
@@ -61,19 +63,35 @@ const CLIENT_KEY_FOR: Record<string, keyof ClientKeys> = {
 };
 
 /**
- * Wraps the provider `auto` resolved to, so the answer still reports which tier
- * served it when the chain is decided in the browser rather than on the server.
+ * Runs the `auto` chain in the browser, falling through on failure.
+ *
+ * Deciding the tier from configuration alone is not enough: offline, or during
+ * a vendor outage, a hosted tier is configured and still unreachable. Without
+ * this the chain picks Gemini, the fetch fails, and the user is told the answer
+ * model could not be reached — while a perfectly good on-device model sits
+ * unused. The fallback is reported in the notes rather than performed silently,
+ * because a much weaker answer must not pass for the model the user believes
+ * they selected.
  */
 class ClientAutoLLMProvider implements LLMProvider {
   constructor(
     readonly descriptor: ProviderDescriptor,
-    private readonly inner: LLMProvider,
-    private readonly note: string,
+    private readonly chain: { choice: AutoChoice; provider: LLMProvider }[],
   ) {}
 
   async generate(input: GenerateInput): Promise<GenerateOutput> {
-    const out = await this.inner.generate(input);
-    return { ...out, notes: [this.note, ...out.notes] };
+    const skipped: string[] = [];
+    for (let i = 0; i < this.chain.length; i += 1) {
+      const { choice, provider } = this.chain[i];
+      try {
+        const out = await provider.generate(input);
+        return { ...out, notes: [autoTierNote(choice, skipped), ...out.notes] };
+      } catch (e) {
+        if (i === this.chain.length - 1) throw e;
+        skipped.push(`${choice.id} (${e instanceof Error ? e.message : 'failed'})`);
+      }
+    }
+    throw new Error('No answer provider could be reached.');
   }
 }
 
@@ -228,16 +246,19 @@ export function clientResolvers(rawCatalog: ProviderCatalog, keys: ClientKeys = 
         // Resolved in the browser, because this is the only place the user's
         // own keys exist. The server repeats the decision for its own env when
         // the chain lands on a hosted tier.
-        const choice = chooseAuto({
+        const chain = autoChain({
           anthropic: reachable(ANTHROPIC_LLM_ID),
           openai: reachable(OPENAI_LLM_ID),
           google: reachable(GOOGLE_LLM_ID),
           onDevice: Boolean(find(catalog.llms, LOCAL_LLM_ID)?.available),
+        }).map((choice) => {
+          const target = find(catalog.llms, choice.id);
+          return {
+            choice,
+            provider: choice.tier === 'hosted' && target ? hosted(target) : getLLMProvider(choice.id),
+          };
         });
-        const target = find(catalog.llms, choice.id);
-        const inner =
-          choice.tier === 'hosted' && target ? hosted(target) : getLLMProvider(choice.id);
-        return new ClientAutoLLMProvider(d, inner, autoTierNote(choice));
+        return new ClientAutoLLMProvider(d, chain);
       }
 
       if (!d.isExternal) return getLLMProvider(id);

@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { LIMITS_CLIENT } from '@/lib/client-limits';
+import { useToast } from '@/components/ui/toast';
 import { formatBytes, formatNumber, cn } from '@/lib/utils';
 
 /** Client-side pre-check. The server enforces the authoritative limits again. */
@@ -30,6 +31,7 @@ export function UploadPanel({ compact = false }: { compact?: boolean }) {
   const [rejected, setRejected] = React.useState<{ name: string; reason: string }[]>([]);
   const [assigned, setAssigned] = React.useState({ tenantId: '', department: '', accessLevel: '', version: '' });
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const toast = useToast();
 
   const accept = React.useCallback(
     async (files: FileList | File[]) => {
@@ -42,11 +44,24 @@ export function UploadPanel({ compact = false }: { compact?: boolean }) {
         else ok.push(f);
       });
       setRejected(bad);
+      bad.forEach((b) => toast.warning(`${b.name} was not accepted`, b.reason));
+
       if (ok.length === 0) return;
+
+      // Silently truncating a drop of ten files to five would leave the user
+      // believing all ten were indexed.
+      const accepted = ok.slice(0, LIMITS_CLIENT.maxFiles);
+      if (ok.length > accepted.length) {
+        toast.warning(
+          `Only ${LIMITS_CLIENT.maxFiles} files per experiment`,
+          `${ok.length - accepted.length} file${ok.length - accepted.length === 1 ? ' was' : 's were'} not added.`,
+        );
+      }
+
       const meta = Object.fromEntries(Object.entries(assigned).filter(([, v]) => v.trim().length > 0));
-      await uploadFiles(ok.slice(0, LIMITS_CLIENT.maxFiles), meta);
+      await uploadFiles(accepted, meta);
     },
-    [assigned, uploadFiles],
+    [assigned, toast, uploadFiles],
   );
 
   return (

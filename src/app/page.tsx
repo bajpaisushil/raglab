@@ -12,6 +12,7 @@ import { AnswererHint } from '@/components/lab/answerer-hint';
 import { SetupGate } from '@/components/lab/setup-gate';
 import { RunStatus } from '@/components/lab/run-status';
 import { ProviderPicker } from '@/components/lab/provider-picker';
+import { OfflinePanel } from '@/components/lab/offline-panel';
 import { QuickTune } from '@/components/lab/quick-tune';
 import { DiagnosticList } from '@/components/lab/diagnostics';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -274,8 +275,11 @@ export default function DashboardPage() {
             <CardHeader>
               <CardTitle>Providers</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
               <ProviderPicker />
+              <div className="border-t border-border pt-3">
+                <OfflinePanel />
+              </div>
             </CardContent>
           </Card>
 

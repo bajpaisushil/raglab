@@ -57,6 +57,50 @@ export interface AutoChoice {
   kind: ProviderKind;
 }
 
+/**
+ * The full preference order, not just the winner.
+ *
+ * Configured is not the same as reachable: offline, or during a vendor outage,
+ * a hosted tier can be selected and still fail. A chain that cannot degrade is
+ * not a chain, so callers get every tier and fall through on failure.
+ */
+export function autoChain(candidates: AutoCandidates): AutoChoice[] {
+  const chain: AutoChoice[] = [];
+  const reachable: Record<string, boolean> = {
+    [ANTHROPIC_LLM_ID]: candidates.anthropic,
+    [OPENAI_LLM_ID]: candidates.openai,
+    [GOOGLE_LLM_ID]: candidates.google,
+  };
+  for (const entry of HOSTED) {
+    if (!reachable[entry.id]) continue;
+    chain.push({
+      id: entry.id,
+      tier: 'hosted',
+      reason: `${entry.label} — its API key is configured.`,
+      sendsDataOut: true,
+      kind: 'external',
+    });
+  }
+  if (candidates.onDevice) {
+    chain.push({
+      id: LOCAL_LLM_ID,
+      tier: 'on-device',
+      reason: 'the on-device model ran. Nothing left this device.',
+      sendsDataOut: false,
+      kind: 'local',
+    });
+  }
+  chain.push({
+    id: DEMO_LLM_ID,
+    tier: 'extractive',
+    reason:
+      'the extractive baseline ran. It copies sentences and cannot synthesise — a question whose answer is not written in one sentence will be declined.',
+    sendsDataOut: false,
+    kind: 'demo',
+  });
+  return chain;
+}
+
 /** Pure decision, shared by the server resolver, the browser resolver and the UI. */
 export function chooseAuto(candidates: AutoCandidates): AutoChoice {
   const reachable: Record<string, boolean> = {
@@ -98,12 +142,7 @@ export function chooseAuto(candidates: AutoCandidates): AutoChoice {
 
 /** Server-side view of the chain, reading credentials from the environment. */
 export function resolveAuto(env: ProviderEnv = EMPTY_ENV): AutoChoice {
-  return chooseAuto({
-    anthropic: hasKey(env, 'anthropicApiKey'),
-    openai: hasKey(env, 'openaiApiKey'),
-    google: hasKey(env, 'googleApiKey'),
-    onDevice: describeLocalLLM().available,
-  });
+  return chooseAuto(candidatesFor(env));
 }
 
 function providerFor(id: string, env: ProviderEnv): LLMProvider {
@@ -136,8 +175,21 @@ export function describeAutoLLM(env: ProviderEnv = EMPTY_ENV): ProviderDescripto
 }
 
 /** Prefixed onto the answer's notes so the served tier is never a guess. */
-export function autoTierNote(choice: AutoChoice): string {
-  return `Auto selected the ${choice.tier} tier. ${choice.reason}`;
+export function autoTierNote(choice: AutoChoice, skipped: string[] = []): string {
+  const head = `Auto served this from the ${choice.tier} tier: ${choice.reason}`;
+  // A silent downgrade would let a much weaker answer pass for the model the
+  // user believes they selected.
+  return skipped.length === 0 ? head : `${head} Fell back after ${skipped.join('; ')}.`;
+}
+
+/** Availability as `ProviderEnv` sees it, shared by resolve and describe. */
+function candidatesFor(env: ProviderEnv): AutoCandidates {
+  return {
+    anthropic: hasKey(env, 'anthropicApiKey'),
+    openai: hasKey(env, 'openaiApiKey'),
+    google: hasKey(env, 'googleApiKey'),
+    onDevice: describeLocalLLM().available,
+  };
 }
 
 export class AutoLLMProvider implements LLMProvider {
@@ -152,9 +204,23 @@ export class AutoLLMProvider implements LLMProvider {
   async generate(input: GenerateInput): Promise<GenerateOutput> {
     // Resolved per call, not per construction: a key can be added between two
     // questions, and the second one should use it.
-    const choice = resolveAuto(this.env);
-    const out = await providerFor(choice.id, this.env).generate(input);
-    return { ...out, notes: [autoTierNote(choice), ...out.notes] };
+    const chain = autoChain(candidatesFor(this.env));
+    const skipped: string[] = [];
+
+    for (let i = 0; i < chain.length; i += 1) {
+      const choice = chain[i];
+      try {
+        const out = await providerFor(choice.id, this.env).generate(input);
+        const notes = [autoTierNote(choice, skipped), ...out.notes];
+        return { ...out, notes };
+      } catch (e) {
+        // The last tier is the extractive baseline, which needs no network and
+        // no credential; if even that throws, there is nothing left to try.
+        if (i === chain.length - 1) throw e;
+        skipped.push(`${choice.id} (${e instanceof Error ? e.message : 'failed'})`);
+      }
+    }
+    throw new Error('No answer provider could be reached.');
   }
 }
 

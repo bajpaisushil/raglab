@@ -17,6 +17,7 @@ import { Stat, StatRow, KeyValue } from '@/components/ui/stat';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { InfoHint } from '@/components/ui/tooltip';
 import { cn, formatNumber } from '@/lib/utils';
+import { useToast } from '@/components/ui/toast';
 
 const PAGE_SIZE = 25;
 /** Embedding values shown in the collapsed row. The full array is one click away. */
@@ -173,6 +174,7 @@ function RecordRow({ record, index }: { record: VectorRecord; index: number }) {
 
 export default function VectorInspectorPage() {
   const { engine, experiment, catalog, buildIndex, busy } = useExperiment();
+  const toast = useToast();
   const [records, setRecords] = React.useState<VectorRecord[] | null>(null);
   const [unsupported, setUnsupported] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
@@ -229,7 +231,8 @@ export default function VectorInspectorPage() {
     a.download = `${experiment?.id ?? 'raglab'}-vectors.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [experiment?.id, records]);
+    toast.success('Vectors exported', `${records.length} records written to ${a.download}.`);
+  }, [experiment?.id, records, toast]);
 
   if (!experiment) {
     return (

@@ -27,6 +27,7 @@ export {
   AUTO_LLM_ID,
   resolveAuto,
   chooseAuto,
+  autoChain,
   autoTierNote,
   type AutoCandidates,
   type AutoChoice,

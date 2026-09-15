@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { ToastProvider } from '@/components/ui/toast';
 import { ExperimentProvider } from '@/components/lab/experiment-context';
 import { AppShell } from '@/components/lab/app-shell';
 
@@ -26,9 +27,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen bg-background font-sans antialiased">
         <TooltipProvider delayDuration={200}>
-          <ExperimentProvider>
-            <AppShell>{children}</AppShell>
-          </ExperimentProvider>
+          <ToastProvider>
+            <ExperimentProvider>
+              <AppShell>{children}</AppShell>
+            </ExperimentProvider>
+          </ToastProvider>
         </TooltipProvider>
       </body>
     </html>

@@ -22,6 +22,7 @@ import { clientResolvers, effectiveCatalog, type ClientKeys, type ProviderCatalo
 import { onModelProgress } from '@/providers/model-progress';
 import { buildCatalog } from '@/providers/resolve';
 import { EMPTY_ENV } from '@/providers/env';
+import { useToast } from '@/components/ui/toast';
 import { LIMITS_CLIENT } from '@/lib/client-limits';
 
 export interface BusyState {
@@ -33,6 +34,16 @@ export interface BusyState {
   evaluating: boolean;
   any: boolean;
 }
+
+/** What to call a failure, per stage, so a toast names the step that broke. */
+const FAILURE_TITLE: Record<string, string> = {
+  parsing: 'Could not read that document',
+  chunking: 'Chunking failed',
+  indexing: 'Indexing failed',
+  retrieving: 'Retrieval failed',
+  answering: 'The answer model could not be reached',
+  evaluating: 'Evaluation failed',
+};
 
 /** Every stage flag except the derived `any`. */
 type BusyKey = keyof Omit<BusyState, 'any'>;
@@ -107,6 +118,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
   // Deliberately React state and nothing else: a key in localStorage would
   // outlive the tab, which is exactly what this product promises not to do.
   const [apiKeys, setApiKeys] = React.useState<ClientKeys>({});
+  const toast = useToast();
   const [status, setStatus] = React.useState<string | null>(null);
   const [progress, setProgress] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -190,7 +202,11 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       try {
         await fn(phase);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        setError(message);
+        // The banner keeps the message readable; the toast is what makes a
+        // failure noticeable when the user is looking at a different panel.
+        toast.error(FAILURE_TITLE[key] ?? 'Something went wrong', message);
       } finally {
         setBusy((b) => {
           const next = { ...b, [key]: false, [current]: false };
@@ -202,7 +218,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
         bump();
       }
     },
-    [bump],
+    [bump, toast],
   );
 
   const attachListener = React.useCallback((e: RagEngine) => {
@@ -262,11 +278,15 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
           await target.addDocument({ fileName: file.name, mimeType: file.type, bytes, assigned });
         }
         phase('chunking');
-        await target.rechunk();
+        const set = await target.rechunk();
         phase('indexing');
-        await target.index();
+        const { vectors } = await target.index();
+        toast.success(
+          `${files.length} document${files.length === 1 ? '' : 's'} indexed`,
+          `${set.chunks.length} chunks, ${vectors} vectors. Ask a question, or open the Chunk Inspector to see the boundaries.`,
+        );
       }),
-    [createEngine, engine, withBusy],
+    [createEngine, engine, toast, withBusy],
   );
 
   const removeDocument = React.useCallback(
@@ -304,9 +324,10 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     () =>
       withBusy('indexing', async () => {
         if (!engine) return;
-        await engine.index();
+        const { vectors, dimensions } = await engine.index();
+        toast.success('Index rebuilt', `${vectors} vectors at ${dimensions} dimensions.`);
       }),
-    [engine, withBusy],
+    [engine, toast, withBusy],
   );
 
   const runRetrieval = React.useCallback(
@@ -375,6 +396,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       const target = id ?? activeId;
       if (!target) return;
       await experimentRegistry.remove(target);
+      toast.info('Experiment deleted', `${target} and everything derived from it is gone from memory.`);
       if (target === activeId) {
         const next = experimentRegistry.list()[0];
         setActiveId(next ? next.experiment.id : null);
@@ -384,10 +406,18 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     [activeId, bump],
   );
 
-  const setApiKey = React.useCallback((provider: keyof ClientKeys, value: string) => {
-    const trimmed = value.trim();
-    setApiKeys((k) => ({ ...k, [provider]: trimmed.length > 0 ? trimmed : undefined }));
-  }, []);
+  const setApiKey = React.useCallback(
+    (provider: keyof ClientKeys, value: string) => {
+      const trimmed = value.trim();
+      setApiKeys((k) => ({ ...k, [provider]: trimmed.length > 0 ? trimmed : undefined }));
+      if (trimmed.length > 0) {
+        toast.success(`${provider} key applied`, 'Used for this tab only, from your next question onward.');
+      } else {
+        toast.info(`${provider} key cleared`, 'Falling back to the server key, if one is configured.');
+      }
+    },
+    [toast],
+  );
 
   const extendTtl = React.useCallback(
     (minutes: number) => {

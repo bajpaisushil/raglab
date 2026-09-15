@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="RAGLab">
+  <!-- Maskable: artwork kept inside the 40% safe zone so no platform crop clips it. -->
+  <rect width="64" height="64" fill="#2a78d6"/>
+  <rect x="22" y="18" width="20" height="11" rx="2.5" fill="#ffffff" opacity="0.95"/>
+  <rect x="25" y="33" width="14" height="4" rx="2" fill="#ffffff" opacity="0.8"/>
+  <rect x="28" y="40" width="8" height="4" rx="2" fill="#ffffff" opacity="0.65"/>
+</svg>
