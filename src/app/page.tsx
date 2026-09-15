@@ -10,6 +10,7 @@ import { UploadPanel } from '@/components/lab/upload-panel';
 import { AskBox } from '@/components/lab/ask-box';
 import { RunStatus } from '@/components/lab/run-status';
 import { ProviderPicker } from '@/components/lab/provider-picker';
+import { QuickTune } from '@/components/lab/quick-tune';
 import { DiagnosticList } from '@/components/lab/diagnostics';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -253,24 +254,14 @@ export default function DashboardPage() {
 
         <div className="space-y-4">
           <Card>
-            <CardHeader>
-              <CardTitle>Configuration</CardTitle>
+            <CardHeader className="pb-2">
+              <CardTitle>Tune</CardTitle>
+              <CardDescription>
+                Applies immediately and rebuilds the chunks. Ask the same question again to see what changed.
+              </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-0.5">
-              <KeyValue k="strategy" v={cfg.chunking.strategy} />
-              <KeyValue k="chunk size" v={`${cfg.chunking.chunkSize} ${cfg.chunking.unit === 'tokens' ? 'tok' : 'ch'}`} />
-              <KeyValue k="overlap" v={`${cfg.chunking.chunkOverlap}`} />
-              <KeyValue k="retrieval" v={cfg.retrieval.mode} />
-              <KeyValue k="top K" v={cfg.retrieval.topK} />
-              <KeyValue k="threshold" v={cfg.retrieval.similarityThreshold.toFixed(2)} />
-              <KeyValue k="metadata filter" v={cfg.retrieval.metadataFilterEnabled ? 'on' : 'off'} />
-              <KeyValue k="reranking" v={cfg.retrieval.rerankEnabled ? `on → ${cfg.retrieval.rerankTopN}` : 'off'} />
-              <div className="pt-2">
-                <Link href="/chunks" className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline">
-                  Tune chunking
-                  <ArrowRight className="h-3 w-3" />
-                </Link>
-              </div>
+            <CardContent>
+              <QuickTune />
             </CardContent>
           </Card>
 

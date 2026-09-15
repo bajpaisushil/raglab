@@ -18,7 +18,7 @@ import type {
 } from '@/core/types';
 import type { DeepPartial } from '@/core/util/deep';
 import { RagEngine, experimentRegistry } from '@/core/experiments';
-import { clientResolvers, type ProviderCatalog } from '@/providers/resolve';
+import { clientResolvers, effectiveCatalog, type ClientKeys, type ProviderCatalog } from '@/providers/resolve';
 import { LIMITS_CLIENT } from '@/lib/client-limits';
 
 export interface BusyState {
@@ -30,6 +30,9 @@ export interface BusyState {
   evaluating: boolean;
   any: boolean;
 }
+
+/** Every stage flag except the derived `any`. */
+type BusyKey = keyof Omit<BusyState, 'any'>;
 
 const IDLE: BusyState = {
   parsing: false,
@@ -62,6 +65,8 @@ export interface ExperimentContextValue {
   error: string | null;
   /** Ticks once a second so TTL countdowns stay live. */
   now: number;
+  /** API keys the user typed, in memory for this session only. */
+  apiKeys: ClientKeys;
 
   startDemo(): Promise<void>;
   startBlank(): Promise<void>;
@@ -79,6 +84,7 @@ export interface ExperimentContextValue {
   switchExperiment(id: string): void;
   deleteExperiment(id?: string): Promise<void>;
   extendTtl(minutes: number): void;
+  setApiKey(provider: keyof ClientKeys, value: string): void;
   clearError(): void;
 }
 
@@ -94,6 +100,9 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
   const [activeId, setActiveId] = React.useState<string | null>(null);
   const [version, setVersion] = React.useState(0);
   const [busy, setBusy] = React.useState<BusyState>(IDLE);
+  // Deliberately React state and nothing else: a key in localStorage would
+  // outlive the tab, which is exactly what this product promises not to do.
+  const [apiKeys, setApiKeys] = React.useState<ClientKeys>({});
   const [status, setStatus] = React.useState<string | null>(null);
   const [progress, setProgress] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -151,16 +160,29 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
   }, [activeId, now]);
 
   const withBusy = React.useCallback(
-    async (key: keyof Omit<BusyState, 'any'>, fn: () => Promise<void>) => {
+    async (key: BusyKey, fn: (phase: (next: BusyKey) => void) => Promise<void>) => {
+      let current = key;
       setBusy((b) => ({ ...b, [key]: true, any: true }));
       setError(null);
+      /**
+       * Hand the running stage's flag to the next one. An upload is three
+       * stages (parse, chunk, index) behind a single call, so without this the
+       * rail spins on Parse for the whole run and leaves Chunk and Index
+       * looking untouched while they are the stages actually working.
+       */
+      const phase = (next: BusyKey) => {
+        if (next === current) return;
+        const previous = current;
+        current = next;
+        setBusy((b) => ({ ...b, [previous]: false, [next]: true, any: true }));
+      };
       try {
-        await fn();
+        await fn(phase);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy((b) => {
-          const next = { ...b, [key]: false };
+          const next = { ...b, [key]: false, [current]: false };
           next.any = next.parsing || next.chunking || next.indexing || next.retrieving || next.answering || next.evaluating;
           return next;
         });
@@ -182,7 +204,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
 
   const createEngine = React.useCallback(
     (source: 'demo' | 'upload', label?: string) => {
-      const resolvers = catalog ? clientResolvers(catalog) : undefined;
+      const resolvers = catalog ? clientResolvers(catalog, apiKeys) : undefined;
       const e = RagEngine.create({
         source,
         label,
@@ -195,15 +217,17 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       setActiveId(e.experiment.id);
       return e;
     },
-    [attachListener, catalog],
+    [apiKeys, attachListener, catalog],
   );
 
   const startDemo = React.useCallback(
     () =>
-      withBusy('parsing', async () => {
+      withBusy('parsing', async (phase) => {
         const e = createEngine('demo', 'Demo — Northwind Robotics');
         await e.loadDemo();
+        phase('chunking');
         await e.rechunk();
+        phase('indexing');
         await e.index();
       }),
     [createEngine, withBusy],
@@ -219,14 +243,16 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
 
   const uploadFiles = React.useCallback(
     (files: File[], assigned?: AssignedMetadata) =>
-      withBusy('parsing', async () => {
+      withBusy('parsing', async (phase) => {
         let target = engine;
         if (!target || target.isDestroyed) target = createEngine('upload', files[0]?.name ?? 'New experiment');
         for (const file of files) {
           const bytes = new Uint8Array(await file.arrayBuffer());
           await target.addDocument({ fileName: file.name, mimeType: file.type, bytes, assigned });
         }
+        phase('chunking');
         await target.rechunk();
+        phase('indexing');
         await target.index();
       }),
     [createEngine, engine, withBusy],
@@ -347,12 +373,24 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     [activeId, bump],
   );
 
+  const setApiKey = React.useCallback((provider: keyof ClientKeys, value: string) => {
+    const trimmed = value.trim();
+    setApiKeys((k) => ({ ...k, [provider]: trimmed.length > 0 ? trimmed : undefined }));
+  }, []);
+
   const extendTtl = React.useCallback(
     (minutes: number) => {
       engine?.extendTtl(minutes);
       bump();
     },
     [bump, engine],
+  );
+
+  // What the UI reads: the server catalogue corrected for keys typed in this
+  // tab, so the picker never disables a provider the user has just enabled.
+  const visibleCatalog = React.useMemo(
+    () => (catalog ? effectiveCatalog(catalog, apiKeys) : null),
+    [apiKeys, catalog],
   );
 
   const value = React.useMemo<ExperimentContextValue>(() => {
@@ -370,12 +408,13 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       evaluations: engine?.evaluations ?? [],
       allEvaluations: list.flatMap((e) => e.evaluations),
       trace: engine?.trace ?? null,
-      catalog,
+      catalog: visibleCatalog,
       busy,
       status,
       progress,
       error,
       now,
+      apiKeys,
       startDemo,
       startBlank,
       uploadFiles,
@@ -392,12 +431,13 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       switchExperiment,
       deleteExperiment,
       extendTtl,
+      setApiKey,
       clearError: () => setError(null),
     };
   }, [
     version,
     engine,
-    catalog,
+    visibleCatalog,
     busy,
     status,
     progress,
@@ -419,6 +459,8 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     switchExperiment,
     deleteExperiment,
     extendTtl,
+    apiKeys,
+    setApiKey,
   ]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

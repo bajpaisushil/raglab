@@ -63,7 +63,14 @@ export class ProxyEmbeddingProvider implements EmbeddingProvider {
 }
 
 export class ProxyLLMProvider implements LLMProvider {
-  constructor(readonly descriptor: ProviderDescriptor) {}
+  /**
+   * `apiKey` is the caller's own credential, held in memory by the UI and sent
+   * with each request. Omitted, the server falls back to its own environment.
+   */
+  constructor(
+    readonly descriptor: ProviderDescriptor,
+    private readonly apiKey?: string,
+  ) {}
 
   async generate(input: GenerateInput): Promise<GenerateOutput> {
     // The AbortSignal is intentionally not forwarded as part of the payload —
@@ -71,7 +78,16 @@ export class ProxyLLMProvider implements LLMProvider {
     const { system, prompt, context, question, maxTokens, temperature } = input;
     return postJson<GenerateOutput>(
       '/api/providers/generate',
-      { providerId: this.descriptor.id, system, prompt, context, question, maxTokens, temperature },
+      {
+        providerId: this.descriptor.id,
+        system,
+        prompt,
+        context,
+        question,
+        maxTokens,
+        temperature,
+        ...(this.apiKey ? { apiKey: this.apiKey } : {}),
+      },
       input.signal,
     );
   }

@@ -4,15 +4,15 @@ import { redactSecretsInText } from '@/core/security/sanitize';
 import { excerpt } from '@/core/util/text';
 import { EMPTY_ENV, envVarNameFor, hasKey, type ProviderEnv } from '@/providers/env';
 
-export const GOOGLE_LLM_ID = 'google-gemini-2.0-flash';
+export const GOOGLE_LLM_ID = 'google-gemini-3.6-flash';
 
-const MODEL = 'gemini-2.0-flash';
+const MODEL = 'gemini-3.6-flash';
 const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 const DEFAULT_MAX_TOKENS = 1024;
 const DEFAULT_TEMPERATURE = 0;
 
 const GOOGLE_LLM_NOTES =
-  'Google gemini-2.0-flash via the Generative Language API. The question AND every retrieved context block ARE transmitted to Google and billed to your account. The API key stays in the server environment, is sent as a header rather than in the URL, and is never sent to the browser.';
+  'Google gemini-3.6-flash via the Generative Language API. The question AND every retrieved context block ARE transmitted to Google and billed to your account. The API key stays in the server environment, is sent as a header rather than in the URL, and is never sent to the browser.';
 
 /**
  * The whole rendered prompt is sent as a single user turn, system instructions
@@ -67,7 +67,7 @@ async function errorMessage(res: Response, apiKey: string): Promise<string> {
 export function describeGoogleLLM(env: ProviderEnv = EMPTY_ENV): ProviderDescriptor {
   const base = {
     id: GOOGLE_LLM_ID,
-    label: 'Google gemini-2.0-flash',
+    label: 'Google gemini-3.6-flash',
     kind: 'external' as const,
     isExternal: true,
     notes: GOOGLE_LLM_NOTES,

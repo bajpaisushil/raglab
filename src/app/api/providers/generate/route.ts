@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { readServerEnv } from '@/providers/env';
 import { getLLMProvider, listLLMProviders } from '@/providers/llms';
+import { applyCallerKey } from '@/server/caller-key';
 import { rateLimit, callerKey, PRESETS } from '@/server/rate-limit';
 import { apiError } from '@/server/respond';
 
@@ -25,6 +26,11 @@ const Body = z.object({
   question: z.string().max(4000),
   maxTokens: z.number().int().positive().max(4096).optional(),
   temperature: z.number().min(0).max(2).optional(),
+  /**
+   * Bring-your-own key. Never logged, never stored, never echoed back —
+   * it lives only for the duration of this request.
+   */
+  apiKey: z.string().min(1).max(500).optional(),
 });
 
 export async function POST(request: Request) {
@@ -34,7 +40,11 @@ export async function POST(request: Request) {
   const parsed = Body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return apiError('Invalid request body.', 400);
 
-  const env = readServerEnv();
+  // A caller-supplied key overrides the server's for this request only. Under
+  // RAGLAB_FORCE_LOCAL the server env is already stripped and stays that way:
+  // a deployment that refuses external calls cannot be talked into one.
+  const serverEnv = readServerEnv();
+  const env = applyCallerKey(serverEnv, parsed.data.providerId, parsed.data.apiKey);
 
   // A missing API key is a 409, not a 502: nothing upstream was ever contacted.
   const descriptor = listLLMProviders(env).find((d) => d.id === parsed.data.providerId);
@@ -45,7 +55,10 @@ export async function POST(request: Request) {
 
   try {
     const provider = getLLMProvider(parsed.data.providerId, env);
-    const output = await provider.generate(parsed.data);
+    // `apiKey` is deliberately not spread into the provider input: nothing
+    // downstream needs it, and it must not reach a trace or a log.
+    const { apiKey: _ignored, ...generateInput } = parsed.data;
+    const output = await provider.generate(generateInput);
     return NextResponse.json(output);
   } catch (e) {
     return apiError(e instanceof Error ? e.message : 'Generation failed.', 502);

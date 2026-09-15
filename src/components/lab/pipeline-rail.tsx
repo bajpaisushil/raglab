@@ -46,6 +46,7 @@ export function PipelineRail({ className }: { className?: string }) {
       {
         id: 'index',
         label: 'Index',
+        href: '/vectors',
         detail: vectors > 0 ? `${vectors} vectors` : 'not indexed',
         state: state(vectors > 0, busy.indexing),
       },

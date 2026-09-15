@@ -59,7 +59,7 @@ export function describeDemoLLM(): ProviderDescriptor {
  * the nightly accommodation cap" would be a four-term query of which one term
  * is unmatchable by construction.
  */
-const QUESTION_WORDS = new Set(['what', 'which', 'whom', 'whose', 'whether', 'many', 'much']);
+const QUESTION_WORDS = new Set(['who', 'what', 'which', 'whom', 'whose', 'whether', 'many', 'much']);
 
 /**
  * A token plus, for hyphenated compounds, its parts. The shared tokenizer

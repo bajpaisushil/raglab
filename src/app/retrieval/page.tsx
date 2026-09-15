@@ -6,6 +6,7 @@ import { useExperiment } from '@/components/lab/experiment-context';
 import { NeedsExperiment } from '@/components/lab/needs-experiment';
 import { PageHeader } from '@/components/lab/page-header';
 import { RunStatus } from '@/components/lab/run-status';
+import { ContextControls } from '@/components/lab/context-controls';
 import { AskBox } from '@/components/lab/ask-box';
 import { RetrievalControls } from '@/components/lab/retrieval-controls';
 import {
@@ -242,6 +243,19 @@ export default function RetrievalPage() {
                           No chunk reached the context, so there is nothing to send to the model.
                         </p>
                       )}
+                    </CardContent>
+                  </Card>
+
+                  <Card className="mt-4">
+                    <CardHeader>
+                      <CardTitle>Prompt template</CardTitle>
+                      <CardDescription>
+                        Retrieval decides which chunks reach the model; this decides what the model reads. Edits apply
+                        to the next answer — no reindex, because nothing about the vectors changes.
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                      <ContextControls />
                     </CardContent>
                   </Card>
                 </TabsContent>

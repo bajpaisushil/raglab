@@ -4,6 +4,7 @@ import * as React from 'react';
 import { CloudOff, Cloud, Lock } from 'lucide-react';
 import type { ProviderDescriptor } from '@/core/types';
 import { useExperiment } from './experiment-context';
+import { ApiKeyPanel } from './api-key-panel';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -106,6 +107,10 @@ export function ProviderPicker() {
           disabled={busy.any}
           onChange={(reranker) => void updateConfig({ providers: { reranker } })}
         />
+      </div>
+
+      <div className="rounded-md border border-border bg-surface-2 p-2.5">
+        <ApiKeyPanel />
       </div>
 
       <p className="rounded-md border border-border bg-surface-2 px-2.5 py-2 text-[10px] leading-relaxed text-muted-foreground">

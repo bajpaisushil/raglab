@@ -23,6 +23,9 @@ export function defaultExperimentConfig(): ExperimentConfig {
     providers: {
       embedding: DEMO_EMBEDDING_ID,
       vectorStore: IN_MEMORY_STORE_ID,
+      // Deliberately the extractive baseline, not `auto`: a fresh experiment must
+      // never begin by downloading a 350 MB model or contacting a vendor. `auto`
+      // is one click away in the provider picker for anyone who wants the chain.
       llm: DEMO_LLM_ID,
       reranker: DEMO_RERANKER_ID,
     },

@@ -309,6 +309,21 @@ export class RagEngine {
     );
   }
 
+  /**
+   * Every vector currently held in this experiment's namespace, or null when
+   * the configured store cannot enumerate itself — a remote index is queried,
+   * not listed.
+   *
+   * The embedding is the lookup key the entire pipeline turns on, so it is
+   * inspectable on its own terms: no query, no reranker and no LLM key are
+   * required to look at what was actually indexed.
+   */
+  async listVectors(): Promise<VectorRecord[] | null> {
+    this.assertLive();
+    if (!this.store.listAll) return null;
+    return this.store.listAll(this.experiment.id);
+  }
+
   async index(): Promise<{ vectors: number; dimensions: number }> {
     this.assertLive();
     if (!this.chunks) await this.rechunk();

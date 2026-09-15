@@ -11,7 +11,19 @@ import { OPENAI_EMBEDDING_ID, OPENAI_EMBEDDING_DIMENSIONS } from './embeddings/o
 import { GOOGLE_EMBEDDING_ID, GOOGLE_EMBEDDING_DIMENSIONS } from './embeddings/google';
 import { LOCAL_EMBEDDING_DIMENSIONS } from './embeddings/local';
 import { getVectorStore, listVectorStores, IN_MEMORY_STORE_ID, InMemoryVectorStore } from './vectorstores';
-import { getLLMProvider, listLLMProviders, DEMO_LLM_ID } from './llms';
+import {
+  getLLMProvider,
+  listLLMProviders,
+  DEMO_LLM_ID,
+  AUTO_LLM_ID,
+  ANTHROPIC_LLM_ID,
+  OPENAI_LLM_ID,
+  GOOGLE_LLM_ID,
+  LOCAL_LLM_ID,
+  chooseAuto,
+  autoTierNote,
+} from './llms';
+import type { GenerateInput, GenerateOutput } from '@/core/types';
 import { getReranker, listRerankers, DEMO_RERANKER_ID } from './rerankers';
 import { ProxyEmbeddingProvider, ProxyLLMProvider, ProxyReranker, ProxyVectorStore } from './proxy';
 
@@ -22,6 +34,40 @@ export interface ProviderCatalog {
   rerankers: ProviderDescriptor[];
   /** True when the server holds no external credentials at all. */
   fullyLocal: boolean;
+}
+
+/**
+ * API keys the user typed into the UI. Held in memory for the session only —
+ * never written to storage, never included in an experiment's config, and
+ * never part of anything exported.
+ */
+export interface ClientKeys {
+  anthropic?: string;
+  openai?: string;
+  google?: string;
+}
+
+const CLIENT_KEY_FOR: Record<string, keyof ClientKeys> = {
+  [ANTHROPIC_LLM_ID]: 'anthropic',
+  [OPENAI_LLM_ID]: 'openai',
+  [GOOGLE_LLM_ID]: 'google',
+};
+
+/**
+ * Wraps the provider `auto` resolved to, so the answer still reports which tier
+ * served it when the chain is decided in the browser rather than on the server.
+ */
+class ClientAutoLLMProvider implements LLMProvider {
+  constructor(
+    readonly descriptor: ProviderDescriptor,
+    private readonly inner: LLMProvider,
+    private readonly note: string,
+  ) {}
+
+  async generate(input: GenerateInput): Promise<GenerateOutput> {
+    const out = await this.inner.generate(input);
+    return { ...out, notes: [this.note, ...out.notes] };
+  }
 }
 
 export interface ProviderResolvers {
@@ -57,11 +103,58 @@ function find(list: ProviderDescriptor[], id: string): ProviderDescriptor | unde
 }
 
 /**
+ * The catalogue as the browser should see it, given the keys the user typed.
+ *
+ * `buildCatalog` runs on the server and can only know about the server's
+ * credentials, so a hosted provider the user has supplied their own key for
+ * arrives marked unavailable. Left uncorrected the picker disables the very
+ * option the key was entered to enable, and `auto` resolves as though the key
+ * did not exist.
+ */
+export function effectiveCatalog(catalog: ProviderCatalog, keys: ClientKeys = {}): ProviderCatalog {
+  const ownKey = (id: string): string | undefined => {
+    const own = CLIENT_KEY_FOR[id];
+    return own ? keys[own]?.trim() || undefined : undefined;
+  };
+
+  const llms = catalog.llms.map((d) =>
+    !d.available && ownKey(d.id)
+      ? { ...d, available: true, unavailableReason: undefined, notes: `${d.notes} Using the key you entered in this tab.` }
+      : d,
+  );
+
+  const choice = chooseAuto({
+    anthropic: Boolean(llms.find((d) => d.id === ANTHROPIC_LLM_ID)?.available),
+    openai: Boolean(llms.find((d) => d.id === OPENAI_LLM_ID)?.available),
+    google: Boolean(llms.find((d) => d.id === GOOGLE_LLM_ID)?.available),
+    onDevice: Boolean(llms.find((d) => d.id === LOCAL_LLM_ID)?.available),
+  });
+
+  const withAuto = llms.map((d) =>
+    d.id === AUTO_LLM_ID
+      ? {
+          ...d,
+          kind: choice.kind,
+          isExternal: choice.sendsDataOut,
+          notes: `${d.notes.split(' Right now it resolves to:')[0]} Right now it resolves to: ${choice.reason}`,
+        }
+      : d,
+  );
+
+  const fullyLocal =
+    [...catalog.embeddings, ...catalog.vectorStores, ...withAuto, ...catalog.rerankers].every(
+      (d) => !d.isExternal || !d.available,
+    );
+
+  return { ...catalog, llms: withAuto, fullyLocal };
+}
+
+/**
  * Resolvers for code running in the browser. Local providers are constructed
  * directly so they never touch the network; external ones become proxies that
  * call RAGLab's own API route, keeping credentials server-side.
  */
-export function clientResolvers(catalog: ProviderCatalog): ProviderResolvers {
+export function clientResolvers(catalog: ProviderCatalog, keys: ClientKeys = {}): ProviderResolvers {
   return {
     embedding: (id) => {
       const d = find(catalog.embeddings, id);
@@ -79,9 +172,39 @@ export function clientResolvers(catalog: ProviderCatalog): ProviderResolvers {
     llm: (id) => {
       const d = find(catalog.llms, id);
       if (!d) return getLLMProvider(DEMO_LLM_ID);
+
+      // A hosted provider is reachable if the server holds a key *or* the user
+      // supplied one here; the key travels with the request either way.
+      const reachable = (providerId: string): boolean => {
+        const descriptor = find(catalog.llms, providerId);
+        const own = CLIENT_KEY_FOR[providerId];
+        return Boolean(descriptor?.available) || Boolean(own && keys[own]?.trim());
+      };
+
+      const hosted = (descriptor: ProviderDescriptor): LLMProvider => {
+        const own = CLIENT_KEY_FOR[descriptor.id];
+        return new ProxyLLMProvider(descriptor, own ? keys[own]?.trim() || undefined : undefined);
+      };
+
+      if (id === AUTO_LLM_ID) {
+        // Resolved in the browser, because this is the only place the user's
+        // own keys exist. The server repeats the decision for its own env when
+        // the chain lands on a hosted tier.
+        const choice = chooseAuto({
+          anthropic: reachable(ANTHROPIC_LLM_ID),
+          openai: reachable(OPENAI_LLM_ID),
+          google: reachable(GOOGLE_LLM_ID),
+          onDevice: Boolean(find(catalog.llms, LOCAL_LLM_ID)?.available),
+        });
+        const target = find(catalog.llms, choice.id);
+        const inner =
+          choice.tier === 'hosted' && target ? hosted(target) : getLLMProvider(choice.id);
+        return new ClientAutoLLMProvider(d, inner, autoTierNote(choice));
+      }
+
       if (!d.isExternal) return getLLMProvider(id);
-      if (!d.available) throw new Error(d.unavailableReason ?? `${d.label} is not configured.`);
-      return new ProxyLLMProvider(d);
+      if (!reachable(id)) throw new Error(d.unavailableReason ?? `${d.label} is not configured.`);
+      return hosted(d);
     },
     reranker: (id) => {
       const d = find(catalog.rerankers, id);
