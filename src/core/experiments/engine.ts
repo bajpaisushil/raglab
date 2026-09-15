@@ -123,6 +123,20 @@ export class RagEngine {
    * so they become unreachable the moment the engine is dropped. External
    * stores are resolved through the registry because they are remote anyway.
    */
+  /**
+   * Replace the provider resolvers on a live experiment.
+   *
+   * Every provider is resolved lazily, per call, so swapping these takes effect
+   * on the next embed/search/answer without rebuilding the experiment or
+   * discarding its vectors. This is what lets an API key entered halfway
+   * through a session apply to the very next question instead of only to
+   * experiments created afterwards.
+   */
+  setResolvers(resolvers: ProviderResolvers): void {
+    this.assertLive();
+    this.resolvers = resolvers;
+  }
+
   private createStore(id: string): VectorStore {
     if (id === IN_MEMORY_STORE_ID) return new InMemoryVectorStore();
     return this.resolvers.vectorStore(id);

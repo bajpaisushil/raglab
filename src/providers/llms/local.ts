@@ -1,6 +1,7 @@
 import type { GenerateInput, GenerateOutput, LLMProvider, ProviderDescriptor } from '@/core/types';
 import { ABSTENTION_PHRASE, citationsFromAnswer, looksLikeAbstention } from '@/core/context';
 import { estimateTokens } from '@/core/util/tokens';
+import { progressCallbackFor } from '@/providers/model-progress';
 
 /**
  * On-device text generation via transformers.js.
@@ -27,7 +28,7 @@ const INSTALL_HINT = `npm install ${PACKAGE_NAME}`;
 const DEFAULT_MAX_NEW_TOKENS = 512;
 
 const LOCAL_LLM_NOTES =
-  'Qwen2.5-0.5B-Instruct generating on this device via transformers.js. A real language model, so it can synthesise across passages rather than only copy sentences — but at 0.5B parameters it follows instructions imperfectly: it may miss citations, or state something the context does not support. Treat it as a weak-model baseline, not a reference answer. The first run downloads roughly 350 MB of quantized weights from the Hugging Face CDN; after that no text leaves the device. Requires the optional @huggingface/transformers package.';
+  'Qwen2.5-0.5B-Instruct generating on this device via transformers.js. A real language model, so it can synthesise across passages rather than only copy sentences — but at 0.5B parameters it follows instructions imperfectly: it may miss citations, or state something the context does not support. Treat it as a weak-model baseline, not a reference answer. The first run downloads roughly 483 MB of q4f16 weights from the Hugging Face CDN and caches them in the browser; expect a wait of minutes on a normal connection. After that no text leaves the device. Requires the optional @huggingface/transformers package.';
 
 // ---------------------------------------------------------------------------
 // Optional dependency loading
@@ -68,17 +69,25 @@ function missingPackageError(): Error {
 }
 
 /**
- * The specifier is held in a variable on purpose: with a literal, TypeScript
- * would fail to resolve a package that is deliberately not a dependency, and
- * the bundler would try to include it. The magic comments tell webpack and
- * turbopack to leave the import as a runtime lookup.
+ * A literal specifier, and no bundler-ignore comments, on purpose.
+ *
+ * Both were right while this package was genuinely absent from `package.json`:
+ * a literal would have failed to typecheck and the bundler would have tried to
+ * include something that was not there. Now that it is a declared dependency
+ * they are actively wrong — a variable specifier cannot be statically analysed,
+ * and an ignored import leaves the bare name `@huggingface/transformers` in the
+ * browser, which has no import map and cannot resolve it. The result was a
+ * provider that reported itself available from Node and then failed in the tab.
+ *
+ * Resolved normally, the package's `exports` map hands Node the `.node` build
+ * and the browser `dist/transformers.web.js`, and the dynamic import keeps it
+ * in its own chunk so the weights-capable bundle only loads when used.
  */
 async function loadTransformers(): Promise<TransformersModule | null> {
   if (!modulePromise) {
-    const specifier = PACKAGE_NAME;
     modulePromise = (async () => {
       try {
-        const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ specifier)) as
+        const mod = (await import('@huggingface/transformers')) as unknown as
           | Partial<TransformersModule>
           | undefined;
         if (!mod || typeof mod.pipeline !== 'function') {
@@ -106,9 +115,14 @@ async function getGenerator(): Promise<TextGenerator> {
   if (!generatorPromise) {
     generatorPromise = (async () => {
       try {
-        // q4 keeps the download near 350 MB and fits comfortably in a tab;
-        // WebGPU is used when the browser exposes it and ignored otherwise.
-        return await mod.pipeline('text-generation', MODEL_ID, { dtype: 'q4' });
+        // q4f16 is 483 MB against plain q4's 786 MB for the same weights —
+        // a 38% smaller first download, which on a browser-side model is the
+        // difference users actually feel. WebGPU is used when the browser
+        // exposes it and ignored otherwise.
+        return await mod.pipeline('text-generation', MODEL_ID, {
+          dtype: 'q4f16',
+          progress_callback: progressCallbackFor('On-device Qwen2.5-0.5B'),
+        });
       } catch (e) {
         // Reset so a transient download failure can be retried on the next call.
         generatorPromise = null;
@@ -130,7 +144,6 @@ export function localLLMLoadState(): LocalLLMLoadState {
  * a probe that makes every later listing accurate.
  */
 export function describeLocalLLM(): ProviderDescriptor {
-  if (loadState === 'unknown') void loadTransformers().catch(() => null);
 
   const base = {
     id: LOCAL_LLM_ID,
@@ -140,7 +153,11 @@ export function describeLocalLLM(): ProviderDescriptor {
     notes: LOCAL_LLM_NOTES,
   };
 
-  if (loadState === 'ready') return { ...base, available: true };
+  // Optimistic while untried. Probing eagerly would import a 3.5 MB chunk on
+  // every page load purely to answer a boolean, for a provider most sessions
+  // never select. A genuine load failure surfaces at call time with a
+  // specific message, which is more useful than a greyed-out option anyway.
+  if (loadState !== 'missing') return { ...base, available: true };
 
   const reason =
     loadState === 'missing'

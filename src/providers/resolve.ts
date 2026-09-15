@@ -34,6 +34,13 @@ export interface ProviderCatalog {
   rerankers: ProviderDescriptor[];
   /** True when the server holds no external credentials at all. */
   fullyLocal: boolean;
+  /**
+   * True when this catalogue could not be fetched and is a local-only stand-in.
+   * `fullyLocal` then means "nothing external is reachable from here", NOT the
+   * verified fact that the server holds no credentials — the UI must not state
+   * the second when it only knows the first.
+   */
+  degraded?: boolean;
 }
 
 /**
@@ -117,7 +124,24 @@ export function effectiveCatalog(catalog: ProviderCatalog, keys: ClientKeys = {}
     return own ? keys[own]?.trim() || undefined : undefined;
   };
 
-  const llms = catalog.llms.map((d) =>
+  /**
+   * On-device providers run in this tab, so the server's probe is the wrong
+   * authority for them: it reports whether *Node* could import the package.
+   * The browser bundle statically includes the module, so it is present here
+   * whatever the server concluded — and if the runtime load still fails (no
+   * WebGPU, blocked WASM) the provider throws a specific error at call time,
+   * which is a far better signal than a permanently greyed-out option.
+   *
+   * This also removes a race: the catalogue is fetched once, and the server's
+   * availability probe is asynchronous, so a fetch landing in that window used
+   * to lock these options for the rest of the session.
+   */
+  const unlockLocal = (d: ProviderDescriptor): ProviderDescriptor =>
+    d.kind === 'local' && !d.available
+      ? { ...d, available: true, unavailableReason: undefined }
+      : d;
+
+  const llms = catalog.llms.map(unlockLocal).map((d) =>
     !d.available && ownKey(d.id)
       ? { ...d, available: true, unavailableReason: undefined, notes: `${d.notes} Using the key you entered in this tab.` }
       : d,
@@ -142,11 +166,22 @@ export function effectiveCatalog(catalog: ProviderCatalog, keys: ClientKeys = {}
   );
 
   const fullyLocal =
-    [...catalog.embeddings, ...catalog.vectorStores, ...withAuto, ...catalog.rerankers].every(
+    [
+      ...catalog.embeddings.map(unlockLocal),
+      ...catalog.vectorStores,
+      ...withAuto,
+      ...catalog.rerankers.map(unlockLocal),
+    ].every(
       (d) => !d.isExternal || !d.available,
     );
 
-  return { ...catalog, llms: withAuto, fullyLocal };
+  return {
+    ...catalog,
+    embeddings: catalog.embeddings.map(unlockLocal),
+    rerankers: catalog.rerankers.map(unlockLocal),
+    llms: withAuto,
+    fullyLocal,
+  };
 }
 
 /**
@@ -154,7 +189,10 @@ export function effectiveCatalog(catalog: ProviderCatalog, keys: ClientKeys = {}
  * directly so they never touch the network; external ones become proxies that
  * call RAGLab's own API route, keeping credentials server-side.
  */
-export function clientResolvers(catalog: ProviderCatalog, keys: ClientKeys = {}): ProviderResolvers {
+export function clientResolvers(rawCatalog: ProviderCatalog, keys: ClientKeys = {}): ProviderResolvers {
+  // Corrected here rather than at the call site so resolution and the UI can
+  // never disagree about what is reachable: one function decides, both read it.
+  const catalog = effectiveCatalog(rawCatalog, keys);
   return {
     embedding: (id) => {
       const d = find(catalog.embeddings, id);

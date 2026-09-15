@@ -3,7 +3,7 @@ import { DEFAULT_RETRIEVAL } from '@/core/types/retrieval';
 import type { ExperimentConfig, ContextTemplate } from '@/core/types';
 import { DEMO_EMBEDDING_ID } from '@/providers/embeddings';
 import { IN_MEMORY_STORE_ID } from '@/providers/vectorstores';
-import { DEMO_LLM_ID } from '@/providers/llms';
+import { AUTO_LLM_ID } from '@/providers/llms';
 import { DEMO_RERANKER_ID } from '@/providers/rerankers';
 import { DEFAULT_SYSTEM_PROMPT } from '@/core/context';
 
@@ -21,12 +21,29 @@ export function defaultExperimentConfig(): ExperimentConfig {
     chunking: { ...DEFAULT_CHUNKING, separators: [...DEFAULT_CHUNKING.separators] },
     retrieval: { ...DEFAULT_RETRIEVAL, filter: { combinator: 'and', clauses: [] } },
     providers: {
+      /**
+       * The hashed lexical embedder, despite being much weaker than MiniLM.
+       *
+       * The default has to preserve the one claim that cannot be made by
+       * assertion: pull the network cable and RAGLab still works end to end.
+       * That is what lets someone who distrusts the privacy promise verify it
+       * instead of believing it — and someone reluctant to paste an API key is
+       * exactly the person who needs to verify. A default that silently fetches
+       * 23 MB from a CDN on first use forfeits that proof for everyone,
+       * including the people who never look at the embedding picker.
+       *
+       * MiniLM is one click away and offered explicitly right after upload, and
+       * once its weights are cached it too runs with the network off.
+       */
       embedding: DEMO_EMBEDDING_ID,
       vectorStore: IN_MEMORY_STORE_ID,
-      // Deliberately the extractive baseline, not `auto`: a fresh experiment must
-      // never begin by downloading a 350 MB model or contacting a vendor. `auto`
-      // is one click away in the provider picker for anyone who wants the chain.
-      llm: DEMO_LLM_ID,
+      /**
+       * `auto`, so configuring a key is the whole of the setup: the chain picks
+       * the best answerer that is actually reachable and says which one served
+       * the run. With no credentials anywhere it lands on the extractive
+       * baseline, which is the same zero-cost default as before.
+       */
+      llm: AUTO_LLM_ID,
       reranker: DEMO_RERANKER_ID,
     },
     assignedMetadata: {},

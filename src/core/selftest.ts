@@ -1,4 +1,6 @@
 import type { ChunkingStrategy, EvaluationCase, ParsedDocument, RetrievalMode } from '@/core/types';
+import { DEMO_LLM_ID } from '@/providers/llms';
+import { DEMO_RERANKER_ID } from '@/providers/rerankers';
 import { parseFile } from '@/core/document';
 import { chunkDocuments } from '@/core/chunking';
 import { applyFilter, discoverFields, flattenMetadata, unflattenMetadata, matchesFilter } from '@/core/metadata';
@@ -496,7 +498,14 @@ export async function runSelfTest(): Promise<SelfTestReport> {
   // -------------------------------------------------------------------------
   // Full engine loop
   // -------------------------------------------------------------------------
+  // Pinned to the extractive baseline rather than inheriting the default
+  // answerer. The checks below assert determinism and exact abstention
+  // wording, which only the baseline can promise — and a self-test must not
+  // depend on a vendor being reachable, or bill anyone for running it.
   const engine = RagEngine.create({ source: 'demo', label: 'selftest', ttlMinutes: 60 });
+  await engine.updateConfig({
+    providers: { llm: DEMO_LLM_ID, embedding: DEMO_EMBEDDING_ID, reranker: DEMO_RERANKER_ID },
+  });
 
   await check('engine', 'engine.build', 'Engine parses, chunks and indexes the demo corpus', async () => {
     await engine.loadDemo();

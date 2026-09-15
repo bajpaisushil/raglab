@@ -1,12 +1,13 @@
 'use client';
 
 import * as React from 'react';
-import { CloudOff, Cloud, Lock } from 'lucide-react';
+import { AlertTriangle, CloudOff, Cloud, Lock, RefreshCw } from 'lucide-react';
 import type { ProviderDescriptor } from '@/core/types';
 import { useExperiment } from './experiment-context';
 import { ApiKeyPanel } from './api-key-panel';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import {
   Select,
   SelectContent,
@@ -33,11 +34,11 @@ function Row({
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
-        <Label>{label}</Label>
+        <Label className="min-w-0 truncate">{label}</Label>
         {current && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="flex items-center">
+              <span className="flex shrink-0 items-center">
                 <Badge variant={current.isExternal ? 'warn' : 'ok'}>
                   {current.isExternal ? 'sends data out' : 'local'}
                 </Badge>
@@ -54,10 +55,10 @@ function Row({
         <SelectContent>
           {options.map((o) => (
             <SelectItem key={o.id} value={o.id} disabled={!o.available} className="text-xs">
-              <span className="flex items-center gap-1.5">
-                {o.isExternal ? <Cloud className="h-3 w-3" /> : <CloudOff className="h-3 w-3" />}
-                {o.label}
-                {!o.available && <Lock className="h-3 w-3 opacity-60" />}
+              <span className="flex min-w-0 items-center gap-1.5">
+                {o.isExternal ? <Cloud className="h-3 w-3 shrink-0" /> : <CloudOff className="h-3 w-3 shrink-0" />}
+                <span className="truncate">{o.label}</span>
+                {!o.available && <Lock className="h-3 w-3 shrink-0 opacity-60" />}
               </span>
             </SelectItem>
           ))}
@@ -71,7 +72,7 @@ function Row({
 }
 
 export function ProviderPicker() {
-  const { catalog, experiment, updateConfig, busy } = useExperiment();
+  const { catalog, experiment, updateConfig, busy, refreshCatalog } = useExperiment();
   if (!catalog || !experiment) return null;
 
   const providers = experiment.config.providers;
@@ -113,8 +114,27 @@ export function ProviderPicker() {
         <ApiKeyPanel />
       </div>
 
+      {catalog.degraded && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn/5 px-2.5 py-2">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" />
+          <span className="min-w-0 flex-1 text-[10px] leading-relaxed">
+            Could not reach the server to list providers, so only the on-device ones are shown. Any keys configured
+            in <code className="font-mono">.env.local</code> may exist but cannot be confirmed from here.
+          </span>
+          <Button size="xs" variant="outline" onClick={() => void refreshCatalog()} className="shrink-0 gap-1">
+            <RefreshCw className="h-3 w-3" />
+            Retry
+          </Button>
+        </div>
+      )}
+
       <p className="rounded-md border border-border bg-surface-2 px-2.5 py-2 text-[10px] leading-relaxed text-muted-foreground">
-        {catalog.fullyLocal ? (
+        {catalog.degraded ? (
+          <>
+            Provider list unavailable — this is the on-device fallback. Nothing here sends data out, but that is a
+            consequence of what is reachable, not a statement about what the server holds.
+          </>
+        ) : catalog.fullyLocal ? (
           <>
             No external provider credentials are configured on the server, so every stage runs locally in your browser
             and no document text leaves this device. Add keys to <code className="font-mono">.env.local</code> to enable

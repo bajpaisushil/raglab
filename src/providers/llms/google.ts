@@ -1,4 +1,5 @@
 import type { GenerateInput, GenerateOutput, LLMProvider, ProviderDescriptor } from '@/core/types';
+import { fetchWithRetry } from '@/providers/http-retry';
 import { citationsFromAnswer, looksLikeAbstention } from '@/core/context';
 import { redactSecretsInText } from '@/core/security/sanitize';
 import { excerpt } from '@/core/util/text';
@@ -104,22 +105,29 @@ export class GoogleLLMProvider implements LLMProvider {
   }
 
   async generate(input: GenerateInput): Promise<GenerateOutput> {
-    const res = await fetch(ENDPOINT, {
-      method: 'POST',
-      headers: {
-        // Header, never a query string: URLs end up in access logs and traces.
-        'x-goog-api-key': this.#apiKey,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: input.prompt }] }],
-        generationConfig: {
-          temperature: input.temperature ?? DEFAULT_TEMPERATURE,
-          maxOutputTokens: input.maxTokens ?? DEFAULT_MAX_TOKENS,
-        },
-      }),
-      signal: input.signal,
-    });
+    // A vendor 503/429 means "busy, try again", not "this request is bad".
+    // Retrying here turns a transient spike into a slower answer instead of
+    // a dead run; a 4xx that means a bad key or model still fails at once.
+    const res = await fetchWithRetry(
+      (signal) =>
+        fetch(ENDPOINT, {
+          method: 'POST',
+          headers: {
+            // Header, never a query string: URLs end up in access logs and traces.
+            'x-goog-api-key': this.#apiKey,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: input.prompt }] }],
+            generationConfig: {
+              temperature: input.temperature ?? DEFAULT_TEMPERATURE,
+              maxOutputTokens: input.maxTokens ?? DEFAULT_MAX_TOKENS,
+            },
+          }),
+          signal,
+        }),
+      { signal: input.signal },
+    );
 
     if (!res.ok) {
       // Status plus the provider's own message only: never the prompt, never the key.

@@ -143,7 +143,9 @@ export function UploadPanel({ compact = false }: { compact?: boolean }) {
         </div>
       )}
 
-      {documents.length > 0 && (
+      {/* In compact mode the surrounding page already lists the documents;
+          repeating them here was the same file twice, one above the other. */}
+      {!compact && documents.length > 0 && (
         <div className="space-y-1.5">
           <Label>Documents in {experiment?.id}</Label>
           {documents.map((doc) => (

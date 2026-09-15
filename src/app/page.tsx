@@ -8,6 +8,8 @@ import { PageHeader } from '@/components/lab/page-header';
 import { PipelineRail } from '@/components/lab/pipeline-rail';
 import { UploadPanel } from '@/components/lab/upload-panel';
 import { AskBox } from '@/components/lab/ask-box';
+import { AnswererHint } from '@/components/lab/answerer-hint';
+import { SetupGate } from '@/components/lab/setup-gate';
 import { RunStatus } from '@/components/lab/run-status';
 import { ProviderPicker } from '@/components/lab/provider-picker';
 import { QuickTune } from '@/components/lab/quick-tune';
@@ -193,6 +195,8 @@ export default function DashboardPage() {
         />
       </StatRow>
 
+      <SetupGate />
+
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <Card>
@@ -204,6 +208,7 @@ export default function DashboardPage() {
             </CardHeader>
             <CardContent className="space-y-3">
               <AskBox />
+              <AnswererHint />
               {answer && (
                 <div className="space-y-2 rounded-md border border-border bg-surface-2 p-3">
                   <div className="flex items-center gap-2">

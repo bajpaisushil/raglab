@@ -19,6 +19,9 @@ import type {
 import type { DeepPartial } from '@/core/util/deep';
 import { RagEngine, experimentRegistry } from '@/core/experiments';
 import { clientResolvers, effectiveCatalog, type ClientKeys, type ProviderCatalog } from '@/providers/resolve';
+import { onModelProgress } from '@/providers/model-progress';
+import { buildCatalog } from '@/providers/resolve';
+import { EMPTY_ENV } from '@/providers/env';
 import { LIMITS_CLIENT } from '@/lib/client-limits';
 
 export interface BusyState {
@@ -84,6 +87,7 @@ export interface ExperimentContextValue {
   switchExperiment(id: string): void;
   deleteExperiment(id?: string): Promise<void>;
   extendTtl(minutes: number): void;
+  refreshCatalog(): Promise<void>;
   setApiKey(provider: keyof ClientKeys, value: string): void;
   clearError(): void;
 }
@@ -111,23 +115,30 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
 
   const bump = React.useCallback(() => setVersion((v) => v + 1), []);
 
-  // Provider availability is a server fact (it depends on which keys exist), so
-  // it is fetched rather than assumed. A failure here is non-fatal: RAGLab
-  // falls back to the local-only catalog, which is the zero-cost default anyway.
-  React.useEffect(() => {
-    let cancelled = false;
-    fetch('/api/providers')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`providers ${r.status}`))))
-      .then((c: ProviderCatalog) => {
-        if (!cancelled) setCatalog(c);
-      })
-      .catch(() => {
-        if (!cancelled) setCatalog({ embeddings: [], vectorStores: [], llms: [], rerankers: [], fullyLocal: true });
-      });
-    return () => {
-      cancelled = true;
-    };
+  /**
+   * Provider availability is a server fact — it depends on which keys exist —
+   * so it is fetched rather than assumed.
+   *
+   * A failure is non-fatal but must not be silent. The previous fallback was an
+   * *empty* catalogue flagged `fullyLocal`, which left every picker blank and
+   * made the UI assert "no external credentials are configured on the server":
+   * a statement it had not verified and could not, because the request failed.
+   * The fallback is now the real local-only catalogue, marked `degraded` so the
+   * UI reports a lost connection instead of inventing a fact about the server.
+   */
+  const loadCatalog = React.useCallback(async () => {
+    try {
+      const res = await fetch('/api/providers');
+      if (!res.ok) throw new Error(`providers ${res.status}`);
+      setCatalog((await res.json()) as ProviderCatalog);
+    } catch {
+      setCatalog({ ...buildCatalog(EMPTY_ENV), degraded: true });
+    }
   }, []);
+
+  React.useEffect(() => {
+    void loadCatalog();
+  }, [loadCatalog]);
 
   React.useEffect(() => {
     const stop = experimentRegistry.startSweeper(15_000);
@@ -386,6 +397,34 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     [bump, engine],
   );
 
+  /**
+   * On-device weights are hundreds of megabytes on first use. Without this the
+   * app looks frozen for minutes with a spinner and no explanation, which is
+   * indistinguishable from a hang.
+   */
+  React.useEffect(
+    () =>
+      onModelProgress((p) => {
+        if (p.done) {
+          setStatus(`${p.model} ready — preparing to run…`);
+          setProgress(null);
+          return;
+        }
+        const mb = (n: number) => `${(n / 1e6).toFixed(0)} MB`;
+        setStatus(`Downloading ${p.model} — ${mb(p.loadedBytes)} of ${mb(p.totalBytes)} (first run only, then cached)`);
+        setProgress(p.fraction);
+      }),
+    [],
+  );
+
+  // A key entered mid-session must reach the experiment already on screen, not
+  // only the next one. Providers resolve per call, so swapping the resolvers is
+  // enough — no reindex, no lost vectors.
+  React.useEffect(() => {
+    if (!engine || engine.isDestroyed || !catalog) return;
+    engine.setResolvers(clientResolvers(catalog, apiKeys));
+  }, [apiKeys, catalog, engine]);
+
   // What the UI reads: the server catalogue corrected for keys typed in this
   // tab, so the picker never disables a provider the user has just enabled.
   const visibleCatalog = React.useMemo(
@@ -431,6 +470,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       switchExperiment,
       deleteExperiment,
       extendTtl,
+      refreshCatalog: loadCatalog,
       setApiKey,
       clearError: () => setError(null),
     };
@@ -459,6 +499,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     switchExperiment,
     deleteExperiment,
     extendTtl,
+    loadCatalog,
     apiKeys,
     setApiKey,
   ]);

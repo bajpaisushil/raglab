@@ -1,5 +1,6 @@
 import type { EmbeddingProvider, ProviderDescriptor } from '@/core/types';
 import { l2Normalize } from '@/core/util/vector';
+import { progressCallbackFor } from '@/providers/model-progress';
 
 export const LOCAL_EMBEDDING_ID = 'local-all-minilm-l6-v2';
 export const LOCAL_EMBEDDING_DIMENSIONS = 384;
@@ -53,17 +54,25 @@ function missingPackageError(): Error {
 }
 
 /**
- * The specifier is held in a variable on purpose: with a literal, TypeScript
- * would fail to resolve a package that is deliberately not a dependency, and
- * the bundler would try to include it. The magic comments tell webpack and
- * turbopack to leave the import as a runtime lookup.
+ * A literal specifier, and no bundler-ignore comments, on purpose.
+ *
+ * Both were right while this package was genuinely absent from `package.json`:
+ * a literal would have failed to typecheck and the bundler would have tried to
+ * include something that was not there. Now that it is a declared dependency
+ * they are actively wrong — a variable specifier cannot be statically analysed,
+ * and an ignored import leaves the bare name `@huggingface/transformers` in the
+ * browser, which has no import map and cannot resolve it. The result was a
+ * provider that reported itself available from Node and then failed in the tab.
+ *
+ * Resolved normally, the package's `exports` map hands Node the `.node` build
+ * and the browser `dist/transformers.web.js`, and the dynamic import keeps it
+ * in its own chunk so the weights-capable bundle only loads when used.
  */
 async function loadTransformers(): Promise<TransformersModule | null> {
   if (!modulePromise) {
-    const specifier = PACKAGE_NAME;
     modulePromise = (async () => {
       try {
-        const mod = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ specifier)) as
+        const mod = (await import('@huggingface/transformers')) as unknown as
           | Partial<TransformersModule>
           | undefined;
         if (!mod || typeof mod.pipeline !== 'function') {
@@ -93,7 +102,10 @@ async function getExtractor(): Promise<FeatureExtractor> {
   if (!extractorPromise) {
     extractorPromise = (async () => {
       try {
-        return await mod.pipeline('feature-extraction', MODEL_ID, { dtype: 'q8' });
+        return await mod.pipeline('feature-extraction', MODEL_ID, {
+          dtype: 'q8',
+          progress_callback: progressCallbackFor('all-MiniLM-L6-v2'),
+        });
       } catch (e) {
         // Reset so a transient download failure can be retried on the next call.
         extractorPromise = null;
@@ -115,7 +127,6 @@ export function localEmbeddingLoadState(): LocalEmbeddingLoadState {
  * a probe that makes every later listing accurate.
  */
 export function describeLocalEmbedding(): ProviderDescriptor {
-  if (loadState === 'unknown') void loadTransformers().catch(() => null);
 
   const base = {
     id: LOCAL_EMBEDDING_ID,
@@ -125,7 +136,11 @@ export function describeLocalEmbedding(): ProviderDescriptor {
     notes: LOCAL_EMBEDDING_NOTES,
   };
 
-  if (loadState === 'ready') return { ...base, available: true };
+  // Optimistic while untried. Probing eagerly would import a 3.5 MB chunk on
+  // every page load purely to answer a boolean, for a provider most sessions
+  // never select. A genuine load failure surfaces at call time with a
+  // specific message, which is more useful than a greyed-out option anyway.
+  if (loadState !== 'missing') return { ...base, available: true };
 
   const reason =
     loadState === 'missing'
