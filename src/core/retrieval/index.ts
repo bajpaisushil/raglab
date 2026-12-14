@@ -57,6 +57,7 @@ export interface RetrievalArgs {
   contextTemplate: ContextTemplate;
   deps: RetrievalDeps;
   onEvent?: (e: TraceEvent) => void;
+  signal?: AbortSignal;
 }
 
 /** The contract shape: the generator is supplied alongside the retrieval args. */
@@ -1104,6 +1105,7 @@ export async function runAnswer(args: AnswerArgsWithDepsLLM): Promise<AnswerRun>
       prompt: context.renderedPrompt,
       context: context.blocks,
       question: retrieval.query,
+      signal: args.signal,
     });
     const llmMs = emit('llm', `Generated an answer with ${llm.descriptor.id}`, llmStart, 'ok', {
       provider: out.providerId || llm.descriptor.id,
@@ -1130,7 +1132,7 @@ export async function runAnswer(args: AnswerArgsWithDepsLLM): Promise<AnswerRun>
       error: message,
     });
     return build({
-      answer: `The language model could not be reached, so this run has no answer: ${message}. Retrieval itself succeeded — the chunks and the exact prompt are still inspectable above.`,
+      answer: `Answer generation failed (${llm.descriptor.id}): ${message}. Retrieval itself succeeded — the chunks and the exact prompt are still inspectable.`,
       abstained: true,
       llmMs,
       providerId: llm.descriptor.id,
@@ -1145,7 +1147,7 @@ export async function runAnswer(args: AnswerArgsWithDepsLLM): Promise<AnswerRun>
           'error',
           `Answer generation failed (${llm.descriptor.id}): ${message}. Retrieval is unaffected.`,
           'llm',
-          { provider: llm.descriptor.id },
+          { provider: llm.descriptor.id, rawError: message },
         ),
       ],
     });

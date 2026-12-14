@@ -20,6 +20,7 @@ import {
   OPENAI_LLM_ID,
   GOOGLE_LLM_ID,
   LOCAL_LLM_ID,
+  isLocalLLMReady,
   chooseAuto,
   autoChain,
   autoTierNote,
@@ -81,13 +82,20 @@ class ClientAutoLLMProvider implements LLMProvider {
 
   async generate(input: GenerateInput): Promise<GenerateOutput> {
     const skipped: string[] = [];
-    for (let i = 0; i < this.chain.length; i += 1) {
-      const { choice, provider } = this.chain[i];
+    // If hosted keys are configured, try them in order — and if all hosted
+    // providers fail (e.g. quota exhausted or key rejected), fail loudly so the
+    // UI can display the error and ask the user before downloading a 483 MB
+    // on-device model.
+    const hosted = this.chain.filter((entry) => entry.choice.tier === 'hosted');
+    const active = hosted.length > 0 ? hosted : this.chain;
+
+    for (let i = 0; i < active.length; i += 1) {
+      const { choice, provider } = active[i];
       try {
         const out = await provider.generate(input);
         return { ...out, notes: [autoTierNote(choice, skipped), ...out.notes] };
       } catch (e) {
-        if (i === this.chain.length - 1) throw e;
+        if (i === active.length - 1) throw e;
         skipped.push(`${choice.id} (${e instanceof Error ? e.message : 'failed'})`);
       }
     }
@@ -169,7 +177,7 @@ export function effectiveCatalog(catalog: ProviderCatalog, keys: ClientKeys = {}
     anthropic: Boolean(llms.find((d) => d.id === ANTHROPIC_LLM_ID)?.available),
     openai: Boolean(llms.find((d) => d.id === OPENAI_LLM_ID)?.available),
     google: Boolean(llms.find((d) => d.id === GOOGLE_LLM_ID)?.available),
-    onDevice: Boolean(llms.find((d) => d.id === LOCAL_LLM_ID)?.available),
+    onDevice: isLocalLLMReady(),
   });
 
   const withAuto = llms.map((d) =>
@@ -250,7 +258,7 @@ export function clientResolvers(rawCatalog: ProviderCatalog, keys: ClientKeys = 
           anthropic: reachable(ANTHROPIC_LLM_ID),
           openai: reachable(OPENAI_LLM_ID),
           google: reachable(GOOGLE_LLM_ID),
-          onDevice: Boolean(find(catalog.llms, LOCAL_LLM_ID)?.available),
+          onDevice: isLocalLLMReady(),
         }).map((choice) => {
           const target = find(catalog.llms, choice.id);
           return {

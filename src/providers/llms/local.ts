@@ -25,7 +25,7 @@ const PACKAGE_NAME = '@huggingface/transformers';
 const MODEL_ID = 'onnx-community/Qwen2.5-0.5B-Instruct';
 const INSTALL_HINT = `npm install ${PACKAGE_NAME}`;
 
-const DEFAULT_MAX_NEW_TOKENS = 512;
+const DEFAULT_MAX_NEW_TOKENS = 256;
 
 const LOCAL_LLM_NOTES =
   'Qwen2.5-0.5B-Instruct generating on this device via transformers.js. A real language model, so it can synthesise across passages rather than only copy sentences — but at 0.5B parameters it follows instructions imperfectly: it may miss citations, or state something the context does not support. Treat it as a weak-model baseline, not a reference answer. The first run downloads roughly 483 MB of q4f16 weights from the Hugging Face CDN and caches them in the browser; expect a wait of minutes on a normal connection. After that no text leaves the device. Requires the optional @huggingface/transformers package.';
@@ -58,6 +58,7 @@ interface TransformersModule {
 export type LocalLLMLoadState = 'unknown' | 'ready' | 'missing';
 
 let loadState: LocalLLMLoadState = 'unknown';
+let weightsReady = false;
 let modulePromise: Promise<TransformersModule | null> | null = null;
 let generatorPromise: Promise<TextGenerator> | null = null;
 
@@ -119,13 +120,16 @@ async function getGenerator(): Promise<TextGenerator> {
         // a 38% smaller first download, which on a browser-side model is the
         // difference users actually feel. WebGPU is used when the browser
         // exposes it and ignored otherwise.
-        return await mod.pipeline('text-generation', MODEL_ID, {
+        const pipe = await mod.pipeline('text-generation', MODEL_ID, {
           dtype: 'q4f16',
           progress_callback: progressCallbackFor('On-device Qwen2.5-0.5B'),
         });
+        weightsReady = true;
+        return pipe;
       } catch (e) {
         // Reset so a transient download failure can be retried on the next call.
         generatorPromise = null;
+        weightsReady = false;
         const reason = e instanceof Error ? e.message : 'unknown error';
         throw new Error(`Could not load the local ${MODEL_ID} model: ${reason}`);
       }
@@ -136,6 +140,16 @@ async function getGenerator(): Promise<TextGenerator> {
 
 export function localLLMLoadState(): LocalLLMLoadState {
   return loadState;
+}
+
+/** True once the on-device Qwen2.5-0.5B weights have been downloaded and initialized in this session. */
+export function isLocalLLMReady(): boolean {
+  return weightsReady;
+}
+
+/** Explicitly downloads and initializes the on-device Qwen2.5-0.5B weights. */
+export async function installLocalLLM(): Promise<void> {
+  await getGenerator();
 }
 
 /**
@@ -199,21 +213,20 @@ export class LocalLLMProvider implements LLMProvider {
   readonly descriptor: ProviderDescriptor = describeLocalLLM();
 
   async generate(input: GenerateInput): Promise<GenerateOutput> {
+    if (input.signal?.aborted) throw new Error('Request cancelled.');
     const generate = await getGenerator();
+    if (input.signal?.aborted) throw new Error('Request cancelled.');
 
-    const raw = await generate(
-      [
-        { role: 'system', content: input.system },
-        { role: 'user', content: input.prompt },
-      ],
-      {
-        max_new_tokens: input.maxTokens ?? DEFAULT_MAX_NEW_TOKENS,
-        // Greedy: a 0.5B model sampling at temperature invents more, and the
-        // point of this provider is a grounded baseline rather than variety.
-        do_sample: false,
-        return_full_text: false,
-      },
-    );
+    // `input.prompt` already carries the system prompt inline (matching the
+    // Context Inspector), so passing it as a single user turn avoids sending
+    // the instructions twice and cuts browser prefill latency in half.
+    const raw = await generate([{ role: 'user', content: input.prompt }], {
+      max_new_tokens: input.maxTokens ?? DEFAULT_MAX_NEW_TOKENS,
+      // Greedy: a 0.5B model sampling at temperature invents more, and the
+      // point of this provider is a grounded baseline rather than variety.
+      do_sample: false,
+      return_full_text: false,
+    });
 
     const text = replyTextFrom(raw);
     if (text.length === 0) {

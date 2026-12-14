@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowDown } from 'lucide-react';
+import { ArrowDown, HardDriveDownload, Sparkles } from 'lucide-react';
 import { useExperiment } from '@/components/lab/experiment-context';
 import { NeedsExperiment } from '@/components/lab/needs-experiment';
 import { PageHeader } from '@/components/lab/page-header';
@@ -18,6 +18,7 @@ import {
   RetrievedChunkCard,
 } from '@/components/lab/retrieval-inspector';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -40,7 +41,16 @@ function StageRail({ label, detail }: { label: string; detail: React.ReactNode }
 }
 
 export default function RetrievalPage() {
-  const { experiment, retrieval, retrievalIsStale, answer } = useExperiment();
+  const {
+    experiment,
+    retrieval,
+    retrievalIsStale,
+    answer,
+    busy,
+    localLLMReady,
+    installAndUseLocalLLM,
+    useExtractiveBaseline,
+  } = useExperiment();
 
   if (!experiment) {
     return (
@@ -276,48 +286,82 @@ export default function RetrievalPage() {
                         <p className="py-6 text-center text-[11px] text-muted-foreground">
                           Use &ldquo;Retrieve + answer&rdquo; to generate an answer from this context.
                         </p>
-                      ) : (
-                        <>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant={answer.abstained ? 'warn' : 'ok'}>
-                              {answer.abstained ? 'abstained' : 'answered'}
-                            </Badge>
-                            {answer.notes.map((n) => (
-                              <span key={n} className="text-[10px] text-muted-foreground">
-                                {n}
-                              </span>
-                            ))}
-                          </div>
-                          <p className="whitespace-pre-wrap rounded-md border border-border bg-surface-2 p-3 text-xs leading-relaxed">
-                            {answer.answer}
-                          </p>
-                          {answer.citations.length > 0 && (
-                            <div className="space-y-1">
-                              <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                                Citations
-                              </div>
-                              {answer.citations.map((c) => (
-                                <div
-                                  key={`${c.citationLabel}-${c.chunkId}`}
-                                  className="flex items-center gap-2 rounded border border-border px-2 py-1 text-[11px]"
-                                >
-                                  <Badge variant="default">{c.citationLabel}</Badge>
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {c.documentName}
-                                    {c.page !== undefined && ` · page ${c.page}`}
-                                    {c.section && ` · ${c.section}`}
-                                  </span>
-                                  {c.verified !== undefined && (
-                                    <Badge variant={c.verified ? 'ok' : 'warn'}>
-                                      {c.verified ? 'supported' : 'unverified'}
-                                    </Badge>
-                                  )}
-                                </div>
+                      ) : (() => {
+                        const failed = answer.diagnostics.some((d) => d.code === 'answer.llm_failed');
+                        return (
+                          <>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant={failed ? 'danger' : answer.abstained ? 'warn' : 'ok'}>
+                                {failed ? 'failed' : answer.abstained ? 'abstained' : 'answered'}
+                              </Badge>
+                              {answer.notes.map((n) => (
+                                <span key={n} className="text-[10px] text-muted-foreground">
+                                  {n}
+                                </span>
                               ))}
                             </div>
-                          )}
-                        </>
-                      )}
+                            <p
+                              className={
+                                failed
+                                  ? 'whitespace-pre-wrap rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs leading-relaxed'
+                                  : 'whitespace-pre-wrap rounded-md border border-border bg-surface-2 p-3 text-xs leading-relaxed'
+                              }
+                            >
+                              {answer.answer}
+                            </p>
+                            {failed && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                  size="xs"
+                                  disabled={busy.any}
+                                  onClick={() => void installAndUseLocalLLM(true)}
+                                  className="gap-1"
+                                >
+                                  <HardDriveDownload className="h-3 w-3" />
+                                  {localLLMReady
+                                    ? 'Use local Qwen2.5-0.5B'
+                                    : 'Install local model (Qwen2.5-0.5B · ~483 MB)'}
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={busy.any}
+                                  onClick={() => void useExtractiveBaseline(true)}
+                                  className="gap-1"
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  Use instant extractive baseline
+                                </Button>
+                              </div>
+                            )}
+                            {answer.citations.length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                  Citations
+                                </div>
+                                {answer.citations.map((c) => (
+                                  <div
+                                    key={`${c.citationLabel}-${c.chunkId}`}
+                                    className="flex items-center gap-2 rounded border border-border px-2 py-1 text-[11px]"
+                                  >
+                                    <Badge variant="default">{c.citationLabel}</Badge>
+                                    <span className="min-w-0 flex-1 truncate">
+                                      {c.documentName}
+                                      {c.page !== undefined && ` · page ${c.page}`}
+                                      {c.section && ` · ${c.section}`}
+                                    </span>
+                                    {c.verified !== undefined && (
+                                      <Badge variant={c.verified ? 'ok' : 'warn'}>
+                                        {c.verified ? 'supported' : 'unverified'}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </CardContent>
                   </Card>
                 </TabsContent>

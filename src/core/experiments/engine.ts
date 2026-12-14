@@ -420,7 +420,7 @@ export class RagEngine {
     return run;
   }
 
-  async answer(query: string): Promise<AnswerRun> {
+  async answer(query: string, signal?: AbortSignal): Promise<AnswerRun> {
     this.assertLive();
     await this.ensureIndexed();
     this.stage('llm', 'Generating answer…');
@@ -431,6 +431,7 @@ export class RagEngine {
       config: this.experiment.config.retrieval,
       contextTemplate: this.experiment.config.context,
       deps: { ...this.retrievalDeps(), llm: this.llmProvider },
+      signal,
     });
     run.diagnostics.forEach((d) => this.recorder.warn(d));
     this.lastRetrieval = run.retrieval;

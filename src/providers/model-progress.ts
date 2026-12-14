@@ -53,6 +53,7 @@ interface RawProgress {
 export function progressCallbackFor(model: string): (raw: RawProgress) => void {
   let largestFile = '';
   let largestTotal = 0;
+  let announced = false;
 
   return (raw) => {
     if (!raw || typeof raw !== 'object') return;
@@ -60,7 +61,13 @@ export function progressCallbackFor(model: string): (raw: RawProgress) => void {
     const total = typeof raw.total === 'number' ? raw.total : 0;
     const loaded = typeof raw.loaded === 'number' ? raw.loaded : 0;
 
-    if (raw.status === 'done' && file === largestFile) {
+    if ((raw.status === 'initiate' || raw.status === 'download') && !announced) {
+      announced = true;
+      emit({ model, file, fraction: null, loadedBytes: 0, totalBytes: 0, done: false });
+      return;
+    }
+
+    if (raw.status === 'done' && (file === largestFile || largestTotal === 0)) {
       emit({ model, file, fraction: 1, loadedBytes: largestTotal, totalBytes: largestTotal, done: true });
       return;
     }

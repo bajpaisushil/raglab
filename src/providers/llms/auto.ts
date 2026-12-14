@@ -3,7 +3,7 @@ import { EMPTY_ENV, hasKey, type ProviderEnv } from '@/providers/env';
 import { ANTHROPIC_LLM_ID, createAnthropicLLMProvider } from './anthropic';
 import { OPENAI_LLM_ID, createOpenAILLMProvider } from './openai';
 import { GOOGLE_LLM_ID, createGoogleLLMProvider } from './google';
-import { LOCAL_LLM_ID, describeLocalLLM, localLLMProvider } from './local';
+import { LOCAL_LLM_ID, isLocalLLMReady, localLLMProvider } from './local';
 import { DEMO_LLM_ID, demoLLMProvider } from './demo';
 
 /**
@@ -188,7 +188,7 @@ function candidatesFor(env: ProviderEnv): AutoCandidates {
     anthropic: hasKey(env, 'anthropicApiKey'),
     openai: hasKey(env, 'openaiApiKey'),
     google: hasKey(env, 'googleApiKey'),
-    onDevice: describeLocalLLM().available,
+    onDevice: isLocalLLMReady(),
   };
 }
 
@@ -205,18 +205,23 @@ export class AutoLLMProvider implements LLMProvider {
     // Resolved per call, not per construction: a key can be added between two
     // questions, and the second one should use it.
     const chain = autoChain(candidatesFor(this.env));
+    const hostedChain = chain.filter((c) => c.tier === 'hosted');
     const skipped: string[] = [];
 
-    for (let i = 0; i < chain.length; i += 1) {
-      const choice = chain[i];
+    // When one or more hosted API keys are configured, only fall through across
+    // other hosted keys — never silently swallow a quota/auth failure into a
+    // 483 MB local download or an extractive baseline. The caller needs to see
+    // the real API error and choose whether to install the local model.
+    const activeChain = hostedChain.length > 0 ? hostedChain : chain;
+
+    for (let i = 0; i < activeChain.length; i += 1) {
+      const choice = activeChain[i];
       try {
         const out = await providerFor(choice.id, this.env).generate(input);
         const notes = [autoTierNote(choice, skipped), ...out.notes];
         return { ...out, notes };
       } catch (e) {
-        // The last tier is the extractive baseline, which needs no network and
-        // no credential; if even that throws, there is nothing left to try.
-        if (i === chain.length - 1) throw e;
+        if (i === activeChain.length - 1) throw e;
         skipped.push(`${choice.id} (${e instanceof Error ? e.message : 'failed'})`);
       }
     }

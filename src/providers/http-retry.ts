@@ -12,24 +12,26 @@
  * retry there just delays a message the user needs to read.
  */
 
+import { isQuotaExhaustedError } from './errors';
+
 /** 408 timeout, 429 rate limit, and the 5xx family that means "busy, not broken". */
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
 
 const DEFAULT_ATTEMPTS = 3;
 const BASE_DELAY_MS = 600;
-const MAX_DELAY_MS = 8_000;
+const MAX_DELAY_MS = 6_000;
 /**
  * Per attempt. Generation legitimately takes tens of seconds on a long context,
  * so this is generous — but unbounded is not a timeout, and without one a
  * stalled vendor connection hangs the run forever.
  */
-const DEFAULT_TIMEOUT_MS = 45_000;
+const DEFAULT_TIMEOUT_MS = 25_000;
 /**
  * Ceiling across all attempts. Retrying is meant to survive a blip, not to
  * multiply a slow call: three 30-second attempts is ninety seconds of a user
  * watching a spinner, which is worse than one honest failure.
  */
-const DEFAULT_BUDGET_MS = 60_000;
+const DEFAULT_BUDGET_MS = 35_000;
 
 export interface RetryOptions {
   /** Total attempts including the first. */
@@ -79,6 +81,22 @@ function delayFor(attempt: number, res: Response): number {
 }
 
 /**
+ * A 429 can be either a transient per-minute spike or a permanently exhausted
+ * quota/billing limit. Inspect a clone before retrying so an exhausted API key
+ * fails immediately instead of stalling behind exponential backoff.
+ */
+async function isPermanentQuotaFailure(res: Response): Promise<boolean> {
+  if (res.status === 402) return true;
+  if (res.status !== 429) return false;
+  try {
+    const text = await res.clone().text();
+    return isQuotaExhaustedError(text, res.status);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Runs `send` until it returns a non-retryable response or attempts run out.
  * Returns the last response either way — the caller still owns error shaping,
  * so a giving-up 503 reads exactly as it does today.
@@ -97,8 +115,19 @@ export async function fetchWithRetry(
     const timer = AbortSignal.timeout(timeoutMs);
     // The caller's own cancellation still wins; the timeout only adds a ceiling.
     const signal = options.signal ? AbortSignal.any([options.signal, timer]) : timer;
-    const res = await send(signal);
+    let res: Response;
+    try {
+      res = await send(signal);
+    } catch (e) {
+      if (options.signal?.aborted) throw new Error('Request cancelled.');
+      if (timer.aborted) {
+        throw new Error(`Upstream provider request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+      }
+      throw e;
+    }
+
     if (res.ok || !RETRYABLE.has(res.status) || attempt === attempts) return res;
+    if (await isPermanentQuotaFailure(res)) return res;
 
     last = res;
     const delayMs = delayFor(attempt, res);

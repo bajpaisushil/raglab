@@ -22,6 +22,8 @@ import { clientResolvers, effectiveCatalog, type ClientKeys, type ProviderCatalo
 import { onModelProgress } from '@/providers/model-progress';
 import { buildCatalog } from '@/providers/resolve';
 import { EMPTY_ENV } from '@/providers/env';
+import { DEMO_LLM_ID, LOCAL_LLM_ID, installLocalLLM, isLocalLLMReady } from '@/providers/llms';
+import { classifyProviderError, type ProviderErrorInfo } from '@/providers/errors';
 import { useToast } from '@/components/ui/toast';
 import { LIMITS_CLIENT } from '@/lib/client-limits';
 
@@ -77,6 +79,14 @@ export interface ExperimentContextValue {
   status: string | null;
   progress: number | null;
   error: string | null;
+  /** Structured provider error details, used to suggest installing the local model on quota/auth failures. */
+  errorInfo: ProviderErrorInfo | null;
+  /** True when the current in-flight operation can be cancelled. */
+  canCancel: boolean;
+  /** True once the on-device Qwen2.5-0.5B answer model has been downloaded and initialized. */
+  localLLMReady: boolean;
+  /** Last question submitted via Retrieve + answer, so installing a local model can re-run it directly. */
+  lastQuery: string | null;
   /** Ticks once a second so TTL countdowns stay live. */
   now: number;
   /** API keys the user typed, in memory for this session only. */
@@ -100,6 +110,9 @@ export interface ExperimentContextValue {
   extendTtl(minutes: number): void;
   refreshCatalog(): Promise<void>;
   setApiKey(provider: keyof ClientKeys, value: string): void;
+  cancelActiveRun(): void;
+  installAndUseLocalLLM(retryLastQuery?: boolean): Promise<void>;
+  useExtractiveBaseline(retryLastQuery?: boolean): Promise<void>;
   clearError(): void;
 }
 
@@ -122,6 +135,11 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
   const [status, setStatus] = React.useState<string | null>(null);
   const [progress, setProgress] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = React.useState<ProviderErrorInfo | null>(null);
+  const [localLLMReady, setLocalLLMReady] = React.useState(() => isLocalLLMReady());
+  const [lastQuery, setLastQuery] = React.useState<string | null>(null);
+  const [canCancel, setCanCancel] = React.useState(false);
+  const abortRef = React.useRef<AbortController | null>(null);
   const [catalog, setCatalog] = React.useState<ProviderCatalog | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
 
@@ -187,6 +205,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       let current = key;
       setBusy((b) => ({ ...b, [key]: true, any: true }));
       setError(null);
+      setErrorInfo(null);
       /**
        * Hand the running stage's flag to the next one. An upload is three
        * stages (parse, chunk, index) behind a single call, so without this the
@@ -203,11 +222,28 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
         await fn(phase);
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        setError(message);
-        // The banner keeps the message readable; the toast is what makes a
-        // failure noticeable when the user is looking at a different panel.
-        toast.error(FAILURE_TITLE[key] ?? 'Something went wrong', message);
+        if (/^Request (?:cancelled|aborted)\.?$/i.test(message)) {
+          toast.info('Request cancelled', 'You can run another query or switch providers.');
+        } else {
+          const providerId =
+            key === 'answering'
+              ? engine?.experiment.config.providers.llm
+              : key === 'indexing' || key === 'retrieving'
+                ? engine?.experiment.config.providers.embedding
+                : undefined;
+          const classified = classifyProviderError(message, providerId);
+          setError(classified.detail);
+          setErrorInfo(classified);
+          // The banner keeps the message readable; the toast is what makes a
+          // failure noticeable when the user is looking at a different panel.
+          toast.error(
+            classified.kind === 'provider' ? (FAILURE_TITLE[key] ?? classified.title) : classified.title,
+            classified.message,
+          );
+        }
       } finally {
+        abortRef.current = null;
+        setCanCancel(false);
         setBusy((b) => {
           const next = { ...b, [key]: false, [current]: false };
           next.any = next.parsing || next.chunking || next.indexing || next.retrieving || next.answering || next.evaluating;
@@ -218,7 +254,7 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
         bump();
       }
     },
-    [bump, toast],
+    [bump, engine, toast],
   );
 
   const attachListener = React.useCallback((e: RagEngine) => {
@@ -339,13 +375,82 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     [engine, withBusy],
   );
 
+  const cancelActiveRun = React.useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
+
+  const surfaceAnswerFailure = React.useCallback(
+    (run: AnswerRun) => {
+      const failed = run.diagnostics.find((d) => d.code === 'answer.llm_failed');
+      if (!failed) return;
+      const rawError =
+        typeof failed.detail?.rawError === 'string' && failed.detail.rawError.length > 0
+          ? failed.detail.rawError
+          : failed.message;
+      if (/^Request (?:cancelled|aborted)\.?$/i.test(rawError)) {
+        toast.info('Request cancelled', 'Retrieval completed; answer generation was stopped.');
+        return;
+      }
+      const providerId = typeof failed.detail?.provider === 'string' ? failed.detail.provider : run.llmProviderId;
+      const classified = classifyProviderError(rawError, providerId);
+      setError(classified.detail);
+      setErrorInfo(classified);
+      toast.error(classified.title, classified.message);
+    },
+    [toast],
+  );
+
   const runAnswer = React.useCallback(
     (query: string) =>
       withBusy('answering', async () => {
         if (!engine) throw new Error('Start an experiment first.');
-        await engine.answer(query);
+        setLastQuery(query);
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setCanCancel(true);
+        const run = await engine.answer(query, controller.signal);
+        setLocalLLMReady(isLocalLLMReady());
+        surfaceAnswerFailure(run);
       }),
-    [engine, withBusy],
+    [engine, surfaceAnswerFailure, withBusy],
+  );
+
+  const installAndUseLocalLLM = React.useCallback(
+    (retryLastQuery = true) =>
+      withBusy('answering', async () => {
+        if (!engine) throw new Error('Start an experiment first.');
+        setStatus('Downloading on-device Qwen2.5-0.5B (~483 MB, first run only then cached)…');
+        await installLocalLLM();
+        setLocalLLMReady(true);
+        await engine.updateConfig({ providers: { llm: LOCAL_LLM_ID } });
+        toast.success(
+          'Local model installed',
+          'Switched to on-device Qwen2.5-0.5B. No API key is needed and nothing leaves your browser.',
+        );
+        if (retryLastQuery && lastQuery && lastQuery.trim().length > 0) {
+          const controller = new AbortController();
+          abortRef.current = controller;
+          setCanCancel(true);
+          setStatus('Generating answer with on-device Qwen2.5-0.5B…');
+          const run = await engine.answer(lastQuery, controller.signal);
+          surfaceAnswerFailure(run);
+        }
+      }),
+    [engine, lastQuery, surfaceAnswerFailure, toast, withBusy],
+  );
+
+  const useExtractiveBaseline = React.useCallback(
+    (retryLastQuery = true) =>
+      withBusy('answering', async () => {
+        if (!engine) throw new Error('Start an experiment first.');
+        await engine.updateConfig({ providers: { llm: DEMO_LLM_ID } });
+        toast.success('Switched to extractive baseline', 'Answers immediately on-device with zero download.');
+        if (retryLastQuery && lastQuery && lastQuery.trim().length > 0) {
+          const run = await engine.answer(lastQuery);
+          surfaceAnswerFailure(run);
+        }
+      }),
+    [engine, lastQuery, surfaceAnswerFailure, toast, withBusy],
   );
 
   const runEvaluation = React.useCallback(
@@ -440,6 +545,11 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
           setProgress(null);
           return;
         }
+        if (p.totalBytes <= 0 || p.fraction === null) {
+          setStatus(`Preparing ${p.model}… (first run downloads weights and caches them)`);
+          setProgress(null);
+          return;
+        }
         const mb = (n: number) => `${(n / 1e6).toFixed(0)} MB`;
         setStatus(`Downloading ${p.model} — ${mb(p.loadedBytes)} of ${mb(p.totalBytes)} (first run only, then cached)`);
         setProgress(p.fraction);
@@ -459,8 +569,15 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
   // tab, so the picker never disables a provider the user has just enabled.
   const visibleCatalog = React.useMemo(
     () => (catalog ? effectiveCatalog(catalog, apiKeys) : null),
-    [apiKeys, catalog],
+    // localLLMReady updates auto's description once the on-device model is installed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [apiKeys, catalog, localLLMReady],
   );
+
+  const clearError = React.useCallback(() => {
+    setError(null);
+    setErrorInfo(null);
+  }, []);
 
   const value = React.useMemo<ExperimentContextValue>(() => {
     void version;
@@ -482,6 +599,10 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       status,
       progress,
       error,
+      errorInfo,
+      canCancel,
+      localLLMReady,
+      lastQuery,
       now,
       apiKeys,
       startDemo,
@@ -502,7 +623,10 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
       extendTtl,
       refreshCatalog: loadCatalog,
       setApiKey,
-      clearError: () => setError(null),
+      cancelActiveRun,
+      installAndUseLocalLLM,
+      useExtractiveBaseline,
+      clearError,
     };
   }, [
     version,
@@ -512,6 +636,10 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     status,
     progress,
     error,
+    errorInfo,
+    canCancel,
+    localLLMReady,
+    lastQuery,
     now,
     startDemo,
     startBlank,
@@ -532,6 +660,10 @@ export function ExperimentProvider({ children }: { children: React.ReactNode }) 
     loadCatalog,
     apiKeys,
     setApiKey,
+    cancelActiveRun,
+    installAndUseLocalLLM,
+    useExtractiveBaseline,
+    clearError,
   ]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

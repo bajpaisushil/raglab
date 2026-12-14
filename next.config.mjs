@@ -21,10 +21,9 @@
  */
 const HF_MODEL_ORIGINS = [
   'https://huggingface.co',
-  'https://cdn-lfs.hf.co',
-  'https://cdn-lfs-us-1.hf.co',
-  'https://us.aws.cdn.hf.co',
-  'https://transfer.xethub.hf.co',
+  'https://*.hf.co',
+  'https://*.xethub.hf.co',
+  'https://cdn.jsdelivr.net',
 ];
 
 const isDev = process.env.NODE_ENV !== 'production';
@@ -35,9 +34,9 @@ const contentSecurityPolicy = [
   "form-action 'self'",
   "frame-ancestors 'none'",
   "object-src 'none'",
-  // 'wasm-unsafe-eval' is what lets transformers.js run on-device models; dev
-  // additionally needs 'unsafe-eval' for hot reload, which production does not.
-  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'${isDev ? " 'unsafe-eval'" : ''}`,
+  // 'wasm-unsafe-eval' and blob: let transformers.js / onnxruntime-web run on-device models;
+  // dev additionally needs 'unsafe-eval' for hot reload, which production does not.
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net${isDev ? " 'unsafe-eval'" : ''}`,
   // Tailwind injects styles; no external stylesheet origin is permitted.
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",

@@ -58,9 +58,19 @@ export async function POST(request: Request) {
     // `apiKey` is deliberately not spread into the provider input: nothing
     // downstream needs it, and it must not reach a trace or a log.
     const { apiKey: _ignored, ...generateInput } = parsed.data;
-    const output = await provider.generate(generateInput);
+    const output = await provider.generate({ ...generateInput, signal: request.signal });
     return NextResponse.json(output);
   } catch (e) {
-    return apiError(e instanceof Error ? e.message : 'Generation failed.', 502);
+    const message = e instanceof Error ? e.message : 'Generation failed.';
+    const status = /\bHTTP\s*429\b|quota|credit\s+balance|rate\s*limit/i.test(message)
+      ? 429
+      : /\bHTTP\s*401\b|invalid\s+api\s*key|unauthorized/i.test(message)
+        ? 401
+        : /\bHTTP\s*403\b/i.test(message)
+          ? 403
+          : /\btimed?\s*out\b/i.test(message)
+            ? 504
+            : 502;
+    return apiError(message, status);
   }
 }

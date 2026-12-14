@@ -25,7 +25,7 @@ interface InstallPromptEvent extends Event {
  * whole pipeline still runs.
  */
 export function OfflinePanel() {
-  const { updateConfig, busy, experiment } = useExperiment();
+  const { updateConfig, busy, experiment, localLLMReady, installAndUseLocalLLM } = useExperiment();
   const toast = useToast();
   const [installEvent, setInstallEvent] = React.useState<InstallPromptEvent | null>(null);
   const [installed, setInstalled] = React.useState(false);
@@ -114,6 +114,7 @@ export function OfflinePanel() {
         <Row done={swReady} label="App cached for offline start" />
         <Row done={installed} label={installed ? 'Installed as an app' : 'Not installed'} />
         <Row done={usingLocalModel} label="On-device embedding model cached" />
+        <Row done={localLLMReady} label="On-device answer model (Qwen2.5-0.5B) installed" />
       </div>
 
       <div className="flex flex-wrap gap-1.5">
@@ -132,14 +133,27 @@ export function OfflinePanel() {
             className="gap-1"
           >
             <HardDriveDownload className="h-3 w-3" />
-            {warming ? 'Downloading…' : 'Download model (23 MB)'}
+            {warming ? 'Downloading…' : 'Embedding model (23 MB)'}
+          </Button>
+        )}
+        {!localLLMReady && (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy.any || !experiment}
+            onClick={() => void installAndUseLocalLLM(false)}
+            className="gap-1"
+          >
+            <HardDriveDownload className="h-3 w-3" />
+            Local answer model (~483 MB)
           </Button>
         )}
       </div>
 
       <p className="text-[10px] leading-relaxed text-muted-foreground">
-        Hosted answer models (Claude, GPT, Gemini) always need the network. Everything else — parsing, chunking,
-        embedding, search, reranking and the extractive answerer — runs here.
+        Hosted answer models (Claude, GPT, Gemini) always need the network and an active API quota. Everything else —
+        parsing, chunking, embedding, search, reranking, the local Qwen2.5-0.5B model and the extractive answerer —
+        runs here.
       </p>
     </div>
   );

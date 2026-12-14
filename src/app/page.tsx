@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { ArrowRight, Blocks, Copy, Database, FileText, Layers, ShieldQuestion, Trash2 } from 'lucide-react';
+import { ArrowRight, Blocks, Copy, Database, FileText, HardDriveDownload, Layers, ShieldQuestion, Sparkles, Trash2 } from 'lucide-react';
 import { useExperiment } from '@/components/lab/experiment-context';
 import { PageHeader } from '@/components/lab/page-header';
 import { PipelineRail } from '@/components/lab/pipeline-rail';
@@ -110,6 +110,9 @@ export default function DashboardPage() {
     now,
     deleteExperiment,
     cloneExperiment,
+    installAndUseLocalLLM,
+    useExtractiveBaseline,
+    localLLMReady,
     busy,
   } = useExperiment();
 
@@ -210,37 +213,69 @@ export default function DashboardPage() {
             <CardContent className="space-y-3">
               <AskBox />
               <AnswererHint />
-              {answer && (
-                <div className="space-y-2 rounded-md border border-border bg-surface-2 p-3">
-                  <div className="flex items-center gap-2">
-                    <Badge variant={answer.abstained ? 'warn' : 'ok'}>
-                      {answer.abstained ? 'abstained' : 'answered'}
-                    </Badge>
-                    <span className="text-[10px] text-muted-foreground">
-                      {answer.llmProviderId} · {formatMs(answer.llmMs)}
-                      {answer.isDeterministic && ' · deterministic'}
-                    </span>
-                  </div>
-                  <p className="whitespace-pre-wrap text-xs leading-relaxed">{answer.answer}</p>
-                  {answer.citations.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 border-t border-border pt-2">
-                      {answer.citations.map((c) => (
-                        <Badge key={`${c.citationLabel}-${c.chunkId}`} variant="outline">
-                          {c.citationLabel} {c.documentName}
-                          {c.page !== undefined && ` p.${c.page}`}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                  <Link
-                    href="/retrieval"
-                    className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+              {answer && (() => {
+                const failed = answer.diagnostics.some((d) => d.code === 'answer.llm_failed');
+                return (
+                  <div
+                    className={
+                      failed
+                        ? 'space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3'
+                        : 'space-y-2 rounded-md border border-border bg-surface-2 p-3'
+                    }
                   >
-                    Inspect retrieval and the exact prompt
-                    <ArrowRight className="h-3 w-3" />
-                  </Link>
-                </div>
-              )}
+                    <div className="flex items-center gap-2">
+                      <Badge variant={failed ? 'danger' : answer.abstained ? 'warn' : 'ok'}>
+                        {failed ? 'failed' : answer.abstained ? 'abstained' : 'answered'}
+                      </Badge>
+                      <span className="text-[10px] text-muted-foreground">
+                        {answer.llmProviderId} · {formatMs(answer.llmMs)}
+                        {answer.isDeterministic && ' · deterministic'}
+                      </span>
+                    </div>
+                    <p className="whitespace-pre-wrap text-xs leading-relaxed">{answer.answer}</p>
+                    {failed && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-destructive/20 pt-2">
+                        <Button
+                          size="xs"
+                          disabled={busy.any}
+                          onClick={() => void installAndUseLocalLLM(true)}
+                          className="gap-1"
+                        >
+                          <HardDriveDownload className="h-3 w-3" />
+                          {localLLMReady ? 'Use local Qwen2.5-0.5B' : 'Install local model (Qwen2.5-0.5B · ~483 MB)'}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busy.any}
+                          onClick={() => void useExtractiveBaseline(true)}
+                          className="gap-1"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Use instant extractive baseline
+                        </Button>
+                      </div>
+                    )}
+                    {answer.citations.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 border-t border-border pt-2">
+                        {answer.citations.map((c) => (
+                          <Badge key={`${c.citationLabel}-${c.chunkId}`} variant="outline">
+                            {c.citationLabel} {c.documentName}
+                            {c.page !== undefined && ` p.${c.page}`}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    <Link
+                      href="/retrieval"
+                      className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                    >
+                      Inspect retrieval and the exact prompt
+                      <ArrowRight className="h-3 w-3" />
+                    </Link>
+                  </div>
+                );
+              })()}
             </CardContent>
           </Card>
 

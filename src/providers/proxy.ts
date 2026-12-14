@@ -27,16 +27,47 @@ import type {
  * later: the domain layer only ever sees the provider interfaces.
  */
 
+const PROXY_TIMEOUT_MS = 45_000;
+
 async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, PROXY_TIMEOUT_MS);
+
+  const onCallerAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      throw new Error('Request cancelled.');
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw new Error('Request cancelled.');
+    if (timedOut) {
+      throw new Error(`Request timed out after ${Math.round(PROXY_TIMEOUT_MS / 1000)}s while waiting for the provider.`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onCallerAbort);
+  }
+
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}) as Record<string, unknown>);
-    const message = typeof detail.error === 'string' ? detail.error : `Request failed (${res.status})`;
+    const message = typeof detail.error === 'string' ? detail.error : `Request failed (HTTP ${res.status})`;
     throw new Error(message);
   }
   return (await res.json()) as T;

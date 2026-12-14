@@ -22,7 +22,7 @@ export { DEMO_LLM_ID } from './demo';
 export { OPENAI_LLM_ID } from './openai';
 export { ANTHROPIC_LLM_ID } from './anthropic';
 export { GOOGLE_LLM_ID } from './google';
-export { LOCAL_LLM_ID, localLLMLoadState } from './local';
+export { LOCAL_LLM_ID, localLLMLoadState, isLocalLLMReady, installLocalLLM } from './local';
 export {
   AUTO_LLM_ID,
   resolveAuto,
